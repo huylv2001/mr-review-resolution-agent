@@ -329,7 +329,7 @@ def _deliver(ctx, mr, wt: Path, item: WorkItem) -> None:
     while item.state in DELIVERY_STATES and not _waits_for_earlier_commit(ctx, wt, item):
         before = item.state
         item = delivery.deliver_step(ctx.gl, ctx.store, item, ctx.cfg, wt, ctx.now(),
-                                     token_provider=ctx.token_provider)
+                                     token_provider=ctx.token_provider, notify=ctx.notify)
         if item.state == before:
             return
         if item.state in (State.ESCALATED, State.AWAITING_APPROVAL, State.TRIAGED, State.SKIPPED):
@@ -365,5 +365,5 @@ def _check_reverts(ctx, mr, wt, items: list[WorkItem]) -> None:
     for item in items:
         if wtm.is_reverted(wt, item.approved_sha, mr.source_branch):
             trust.mark(ctx.store, item.id, "reverted", True)
-            trust.demote(ctx.store, str(item.category or "other"), "reverted")
+            trust.demote(ctx.store, str(item.category or "other"), "reverted", notify=ctx.notify)
             ctx.store.audit("reverted", {"item": item.id, "sha": item.approved_sha})  # dedupe marker

@@ -501,3 +501,32 @@ def test_run_refuses_when_the_agent_sandbox_is_unsupported(home, monkeypatch):
     monkeypatch.setattr(cli, "run_loop", lambda *a, **kw: pytest.fail("must not run"))
     r = invoke("run", "--once")
     assert r.exit_code == 1 and "sandbox" in r.output
+
+
+# --- I4: trust demotions are visible ---
+
+def test_approve_edited_reply_demotes_with_message(ready, monkeypatch):
+    orch, item = ready
+    trust._set_level(orch.store, "null_check", 2, 1.0, "trust_promote", {})
+    monkeypatch.setattr(click, "edit", lambda text=None, **kw: "Edited by me")
+    r = invoke("approve", str(item.id), "--edit-reply")
+    assert r.exit_code == 0, r.output
+    assert "trust: null_check demoted to L1 (edited)" in r.output
+    assert trust.level(orch.store, "null_check") == 1
+
+
+def test_reply_on_code_item_demotes_diff_rejected(ready, monkeypatch):
+    orch, item = ready
+    monkeypatch.setattr(click, "edit", lambda text=None, **kw: "We keep this as is.")
+    r = invoke("reply", str(item.id))
+    assert r.exit_code == 0, r.output
+    assert "trust: null_check demoted to L1 (diff_rejected)" in r.output
+    ev = orch.store.conn.execute("SELECT approved_unchanged FROM trust_evidence WHERE item_id=?", (item.id,)).fetchone()
+    assert ev["approved_unchanged"] == 0
+
+
+def test_reject_prints_the_demotion(ready):
+    orch, item = ready
+    trust._set_level(orch.store, "null_check", 2, 1.0, "trust_promote", {})
+    r = invoke("reject", str(item.id))
+    assert "trust: null_check demoted to L1 (rejected)" in r.output

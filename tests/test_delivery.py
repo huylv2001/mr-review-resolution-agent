@@ -643,3 +643,52 @@ def test_reply_only_resumed_in_delivered_goes_done_without_ci(env):
     row = env.store.conn.execute("SELECT ci_green_first_try FROM trust_evidence WHERE item_id=?",
                                  (env.item.id,)).fetchone()
     assert row["ci_green_first_try"] is None
+
+
+# --- I4: trust evidence ---
+
+def _demotes(env, reason):
+    return [e for e in env.kinds("trust_demote") if e["reason"] == reason]
+
+
+def test_edited_reply_demotes_and_notifies(env):
+    trust._set_level(env.store, "null_check", 2, 1.0, "test", {})
+    seen = []
+    delivery.approve(env.store, env.item, "Different wording.", env.wt, notify=seen.append)
+    assert len(_demotes(env, "edited")) == 1 and trust.level(env.store, "null_check") == 1
+    assert seen == ["trust: null_check demoted to L1 (edited)"]
+
+
+def test_unchanged_approval_does_not_demote(env):
+    env.approve()
+    assert env.kinds("trust_demote") == []
+
+
+def test_reply_only_on_code_item_is_a_rejected_diff(env):
+    trust._set_level(env.store, "null_check", 3, 1.0, "test", {})
+    seen = []
+    item = delivery.approve(env.store, env.item, None, env.wt, reply_only=True, notify=seen.append)
+    row = env.store.conn.execute("SELECT approved_unchanged FROM trust_evidence WHERE item_id=?",
+                                 (item.id,)).fetchone()
+    assert row[0] == 0
+    assert len(_demotes(env, "diff_rejected")) == 1 and len(env.kinds("trust_demote")) == 1
+    assert seen == ["trust: null_check demoted to L2 (diff_rejected)"]
+
+
+def test_ci_failed_demotion_is_notified(env):
+    env.approve()
+    env.step()
+    env.gl.set_pipeline(git(env.wt, "rev-parse", "HEAD"), "failed")
+    seen = []
+    env.item = delivery.deliver_step(env.gl, env.store, env.item, env.cfg, env.wt, None,
+                                     token_provider=provider, notify=seen.append)
+    assert seen == ["trust: null_check demoted to L1 (ci_failed)"]
+
+
+def test_reply_only_delivery_counts_as_green_ci(env):
+    make_question(env)
+    env.approve()
+    assert env.step().state == State.DONE
+    row = env.store.conn.execute("SELECT ci_green_first_try FROM trust_evidence WHERE item_id=?",
+                                 (env.item.id,)).fetchone()
+    assert row[0] == 1
