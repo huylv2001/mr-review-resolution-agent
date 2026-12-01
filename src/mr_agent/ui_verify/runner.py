@@ -77,6 +77,14 @@ def _targets(store: Store, wt: Path, project_id: int, mr_iid: int, tip: str, ite
     return out
 
 
+def pending_items(store: Store, home: Path, project_id: int, mr_iid: int,
+                  item_ids: list[int] | None = None) -> list[WorkItem]:
+    """The items `verify_mr` would verify now (empty when the MR has no usable tip)."""
+    wt = Path(home) / "worktrees" / f"{project_id}-{mr_iid}"
+    tip = tip_sha_of(store, wt, project_id, mr_iid)
+    return [] if tip is None else _targets(store, wt, project_id, mr_iid, tip, item_ids)
+
+
 def _record(store: Store, item: WorkItem, tip: str, platform: str, status: str, summary: str, now: float) -> None:
     eid = store.evidence_start(item.id, tip, platform, os.getpid(), now)
     store.evidence_finish(eid, status, "", summary[:SUMMARY_CHARS], [])

@@ -23,6 +23,7 @@ from mr_agent.guards.diff_checks import reply_violations
 from mr_agent.guards.secret_scan import added_lines, delivery_secrets, secret_scan
 from mr_agent.models import TERMINAL, Discussion, MergeRequest, State, ValidationReport, WorkItem
 from mr_agent.store import Store
+from mr_agent.ui_verify import retention
 from mr_agent.validation import ValidationSandboxUnavailable, build_report, run_checks
 
 WORK_STATES = {State.NEW, State.TRIAGED, State.PLANNED, State.IMPLEMENTING, State.VALIDATING}
@@ -387,6 +388,7 @@ def cleanup_closed(ctx: Context, open_keys: set[tuple[int, int]]) -> None:
     out (not mine), so GitLab is asked before anything is touched."""
     home = ctx.home or config.home()
     items = ctx.store.list()
+    retention.purge_expired(ctx.store, home, ctx.now())
     keys = {(i.project_id, i.mr_iid) for i in items if i.state not in TERMINAL} - open_keys
     for key in sorted(keys):
         project = ctx.cfg.projects.get(key[0])
@@ -401,6 +403,7 @@ def cleanup_closed(ctx: Context, open_keys: set[tuple[int, int]]) -> None:
         for item in items:
             if (item.project_id, item.mr_iid) == key and item.state not in TERMINAL:
                 ctx.store.transition(ctx.store.get(item.id), State.SKIPPED, f"mr_{mr.state}")
+        retention.forget_mr(ctx.store, key[0], key[1], home)
         if wtm.worktree_exists(mr, home):
             try:
                 wtm.remove_worktree(project, mr, home)
