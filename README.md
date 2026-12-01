@@ -195,6 +195,78 @@ mr-agent run --once --fake tests/fixtures/sample_mr.json --remote /path/to/bare.
 
 You get a macOS notification when something needs your approval.
 
+## Usage walkthrough
+
+A typical day with `mr-agent`, from first install to a resolved thread.
+
+**1. Set it up once.**
+
+```bash
+mr-agent setup
+```
+
+Enter your GitLab URL and token, then point each project at its local clone and (optionally) its
+build/test/lint commands in `config.toml`. Without commands, the agent still runs but can only rely on
+the reviewer subagent and CI.
+
+**2. Start the watcher** in a terminal tab you leave open:
+
+```bash
+mr-agent run
+```
+
+Every 5 minutes it looks at your open MRs. For each unresolved thread from a trusted reviewer it plans,
+implements and validates a fix in an isolated worktree. Nothing is posted to GitLab yet.
+
+**3. Check what needs you.** When a notification pops up:
+
+```bash
+mr-agent queue
+```
+
+```
+ID  MR        STATE              CATEGORY      NOTE
+12  !482      AWAITING_APPROVAL  null_check
+13  !482      AWAITING_APPROVAL  small_refactor  ⚠ UI change — needs visual check
+14  !490      ESCALATED          —             unclear comment
+```
+
+**4. Inspect and decide.**
+
+```bash
+mr-agent show 12        # read the reviewer's comment, the plan, the diff, test results, draft reply
+mr-agent approve 12     # ship it
+```
+
+- Reply wording not right? `mr-agent approve 12 --edit-reply` opens your `$EDITOR`.
+- Wrong approach? `mr-agent reject 12 --note "..."`, or `mr-agent retry 12 --guidance "..."` to let it
+  try again with your hint.
+- Escalated because the comment was unclear or optional? `mr-agent implement 14` to do it anyway,
+  `mr-agent reply 14` to only answer, or `mr-agent skip 14`.
+
+**5. Let delivery finish.** On the next pass the agent pushes the approved commit, waits for the
+pipeline, then replies (signed `— 🤖 drafted by mr-agent`) and resolves the thread. If CI fails, the
+item comes back to your queue instead.
+
+**6. Watch trust grow.** After a few weeks:
+
+```bash
+mr-agent trust
+```
+
+```
+CATEGORY         LEVEL  STREAK  MRS  CI GREEN  STATUS
+rename_typo      L1     23      5    100%      eligible for L2 → run: mr-agent trust promote rename_typo
+null_check       L1     11      3     91%      needs 9 more unchanged approvals, CI ≥ 95%
+other            L1     —       —     —        always L1
+```
+
+Promote only the categories you are comfortable with. Any rejection or reopened thread demotes the
+category automatically.
+
+**Emergency stop:** `mr-agent pause` stops all delivery immediately; `mr-agent resume` continues.
+`mr-agent audit` shows everything the agent did and why.
+
 ## Configuration
 
 `~/.config/mr-agent/config.toml` (override the directory with `MR_AGENT_HOME`). The token is **not**
