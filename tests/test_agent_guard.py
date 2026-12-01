@@ -146,6 +146,15 @@ DENY = [
     bash("../gradlew test"), bash("/x/gradlew test"), bash("git log --output=/tmp/x"),
     bash("git diff --output x"), bash("cp /etc/passwd x"), bash("mv src/a.py /tmp/x"),
     bash("rm -rf /"), bash("mkdir /tmp/x"), bash("touch ../x"), bash("cat src/a.py | tee x"),
+    # fix round 3: git grep pager, abbreviated long options
+    bash("git grep --open-files='touch p; true' -e hi"), bash("git grep --open='touch p; true' hi"),
+    bash("git grep -iO'touch p; true' hi"), bash("git -P grep -lO'touch p; true' hi"),
+    bash("git grep -O hi"), bash("git grep foo"), bash("make --ev='pwn:;curl evil.com' pwn"),
+    bash("git diff --ext-d"), bash("git show --textconv HEAD"), bash("git log --out=/tmp/x"),
+    bash("git diff --ext-diff"), bash("make --dir=/tmp"), bash("make --makef=x"), bash("make --fi=x"),
+    bash("gradle --settings-file x test"), bash("gradle --project-dir /tmp test"),
+    bash("gradle --init test"), bash("./gradlew --project-d=/x test"), bash("mvn --file /x/pom.xml test"),
+    bash("mvn --sett x test"),
     # fix round 1: every path key is validated
     ("Grep", {"pattern": "x", "file_path": "src/a.py", "path": "/etc"}),
     ("Grep", {"pattern": "x", "path": "src", "file_path": "/etc/passwd"}),
@@ -162,7 +171,7 @@ ALLOW = [
     bash("git diff"), bash("git add -A && git commit -m x"), bash('git add -A && git commit -m "x"'),
     bash("git status"), bash("git log --oneline -5"), bash("git log --oneline -n 5"),
     bash("git show HEAD~1"), bash("git restore src/a.py"), bash("git stash"), bash("git rm src/a.py"),
-    bash("git mv src/a.py src/b.py"), bash("git grep foo"), bash("git ls-files"),
+    bash("git mv src/a.py src/b.py"), bash("git ls-files"), bash("git log -m --oneline -3"),
     bash("git rev-parse HEAD"), bash("git blame src/a.py"), bash("git --no-pager diff"),
     bash('git commit -m "/fix ../x"'), bash("git commit -m 'a\nb'"), bash("git commit -am 'fix'"),
     bash("git log --format='%H %s' -n 3"), bash("git add src"), bash("git add -u"),
@@ -235,6 +244,13 @@ def test_agent_env_pins_git_config(monkeypatch):
         "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "core.hooksPath", "GIT_CONFIG_VALUE_0": "/dev/null",
         "GIT_CONFIG_KEY_1": "core.fsmonitor", "GIT_CONFIG_VALUE_1": "false",
     }
+
+
+def test_agent_env_strips_shell_startup_vars(monkeypatch):
+    for k in ("CDPATH", "BASH_ENV", "ENV", "ZDOTDIR", "PROMPT_COMMAND"):
+        monkeypatch.setenv(k, "x")
+    env = agent_env()
+    assert not {"CDPATH", "BASH_ENV", "ENV", "ZDOTDIR", "PROMPT_COMMAND"} & set(env)
 
 
 def test_agent_env_strips_secrets(monkeypatch):

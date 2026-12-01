@@ -38,17 +38,26 @@ ALLOWED_PROGRAMS = {
 }
 ENV_ALLOWED = {"CI", "NODE_ENV", "TZ", "LANG", "LC_ALL", "RUST_BACKTRACE", "FORCE_COLOR", "NO_COLOR", "DEBUG"}
 GIT_ALLOWED = {
-    "status", "diff", "log", "show", "add", "commit", "rm", "mv", "restore", "stash", "grep",
+    "status", "diff", "log", "show", "add", "commit", "rm", "mv", "restore", "stash",
     "ls-files", "rev-parse", "blame",
 }
 _JS_RUNNERS = {"npm", "yarn", "pnpm"}
 _SUBCOMMANDS = {"go": {"test", "build", "vet"}, "cargo": {"test", "build", "check"}, "swift": {"test", "build"}}
 # build tools: option prefixes that load scripts/settings/makefiles from elsewhere
+# name -> (banned long options, banned short-option prefixes)
+_GRADLE = (("--init-script", "--settings-file", "--project-dir"), ("-I",))
+_MVN = (("--settings", "--file"), ("-s",))
 _BUILD_BAD = {
-    "gradle": ("--init-script", "-I"), "./gradlew": ("--init-script", "-I"),
-    "mvn": ("--settings", "-s"), "./mvnw": ("--settings", "-s"),
-    "make": ("--file", "--makefile", "--directory", "--eval", "-f", "-C", "-E"),
+    "gradle": _GRADLE, "./gradlew": _GRADLE, "mvn": _MVN, "./mvnw": _MVN,
+    "make": (("--eval", "--file", "--makefile", "--directory"), ("-f", "-C", "-E")),
 }
+_GIT_BAD_LONG = ("--output", "--ext-diff", "--textconv")
+
+
+def _long_opt_matches(arg: str, banned: str) -> bool:
+    """True if `arg` is `banned` or an abbreviation of it (tools accept unambiguous prefixes)."""
+    name = arg.split("=", 1)[0]
+    return name.startswith("--") and len(name) >= 4 and banned.startswith(name)
 _ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _DOT_GLOB = re.compile(r"(^|/)\.[^/]*[*?\[]")
 _WRITERS = {"cp", "mv", "rm", "mkdir", "touch"}
@@ -229,8 +238,8 @@ def _check_git(args: list[str]) -> None:
     if sub not in GIT_ALLOWED:
         raise _Deny(f"git {sub} is not allowed")
     rest = args[i + 1:]
-    if any(a.startswith("--output") for a in rest):
-        raise _Deny("git --output is not allowed")
+    if any(_long_opt_matches(a, b) for a in rest for b in _GIT_BAD_LONG):
+        raise _Deny("git --output/--ext-diff/--textconv are not allowed")
 
     def flags(*short: str) -> bool:
         return any(
@@ -246,8 +255,6 @@ def _check_git(args: list[str]) -> None:
     if sub == "add" and (flags("e", "p", "i") or any(
             a in ("--edit", "--patch", "--interactive") for a in rest)):
         raise _Deny("interactive git add is not allowed")
-    if sub == "grep" and any(a.startswith(("-O", "--open-files-in-pager")) for a in args[i + 1:]):
-        raise _Deny("git grep pager option is not allowed")
 
 
 def _check_program(base: str, args: list[str], bases: list[Path], root: Path) -> list[Path] | None:
@@ -266,7 +273,8 @@ def _check_program(base: str, args: list[str], bases: list[Path], root: Path) ->
     elif base == "xcodebuild" and "-exportArchive" in args:
         raise _Deny("xcodebuild -exportArchive is not allowed")
     elif base in _BUILD_BAD:
-        if any(a.startswith(_BUILD_BAD[base]) for a in args):
+        longs, shorts = _BUILD_BAD[base]
+        if any(a.startswith(shorts) or any(_long_opt_matches(a, b) for b in longs) for a in args):
             raise _Deny(f"{base} option loading external files is not allowed")
     elif base == "git":
         _check_git(args)
@@ -293,16 +301,16 @@ def _check_segment(words: list[str], bases: list[Path], root: Path) -> list[Path
         return new_bases
     if base in ("echo", "printf"):
         return bases
-    skip_pattern = base == "git" and "grep" in args
+    git_commit = base == "git" and next((a for a in args if not a.startswith("-")), None) == "commit"
     skip_next = False
     for a in args:
         if skip_next:
             skip_next = False
             continue
-        if base == "git" and (a in ("-m", "--message") or re.fullmatch(r"-[A-Za-z]*m", a)):
+        if git_commit and (a in ("-m", "--message") or re.fullmatch(r"-[A-Za-z]*m", a)):
             skip_next = True
             continue
-        if base == "git" and a.startswith(("-m", "--message=")):
+        if git_commit and a.startswith(("-m", "--message=")):
             continue
         values = [a]
         if "=" in a:
@@ -310,9 +318,6 @@ def _check_segment(words: list[str], bases: list[Path], root: Path) -> list[Path
         if re.fullmatch(r"-[A-Za-z].+", a):
             values.append(a[2:])  # attached short-option value, e.g. -o/tmp/x
         if a.startswith("-") and "=" not in a and len(a) <= 2:
-            continue
-        if skip_pattern and not a.startswith("-"):
-            skip_pattern = False
             continue
         for value in values:
             if ".git" in (part.lower() for part in value.split("/")):
@@ -403,6 +408,7 @@ def make_can_use_tool(worktree: Path, on_deny: Callable[[str, dict[str, Any], st
     return can_use_tool
 
 
+_SHELL_STARTUP = {"CDPATH", "BASH_ENV", "ENV", "ZDOTDIR", "PROMPT_COMMAND"}
 _SECRET_KEY = re.compile(r"TOKEN|GITLAB|SECRET|PASSWORD|GIT_ASKPASS", re.IGNORECASE)
 
 
@@ -417,7 +423,7 @@ def agent_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
     keep = {}
     for k, v in env.items():
         u = k.upper()
-        if u.startswith("GIT_CONFIG_") or u == "MR_AGENT_GIT_TOKEN" or "GITLAB" in u:
+        if u in _SHELL_STARTUP or u.startswith("GIT_CONFIG_") or u == "MR_AGENT_GIT_TOKEN" or "GITLAB" in u:
             continue
         if _SECRET_KEY.search(k) and not (u.startswith("ANTHROPIC_") or u == "CLAUDE_CODE_OAUTH_TOKEN"):
             continue
