@@ -16,6 +16,7 @@ The MR `sha` is not stored: it is the live head of `source_branch` in the bare r
 
 from __future__ import annotations
 
+import copy
 import json
 import subprocess
 from pathlib import Path
@@ -65,7 +66,14 @@ class FakeGitLab:
         self._pipelines[sha] = status
 
     def _find(self, discussion_id: str) -> Discussion:
-        return next(d for d in self._discussions if d.id == discussion_id)
+        for d in self._discussions:
+            if d.id == discussion_id:
+                return d
+        raise KeyError(f"unknown discussion id: {discussion_id!r}")
+
+    def _check_mr(self, project_id: int, iid: int) -> None:
+        if (project_id, iid) != (self._mr["project_id"], self._mr["iid"]):
+            raise KeyError(f"unknown merge request: project {project_id} iid {iid}")
 
     def _remote_head(self, branch: str) -> str:
         out = subprocess.run(
@@ -91,10 +99,12 @@ class FakeGitLab:
         return [mr] if ok else []
 
     def get_mr(self, project_id: int, iid: int) -> MergeRequest:
+        self._check_mr(project_id, iid)
         return self._mr_obj()
 
     def list_discussions(self, project_id: int, iid: int) -> list[Discussion]:
-        return self._discussions
+        self._check_mr(project_id, iid)
+        return copy.deepcopy(self._discussions)
 
     def access_level(self, project_id: int, user_id: int) -> int:
         return self._access.get(project_id, {}).get(user_id, 0)
@@ -107,10 +117,12 @@ class FakeGitLab:
         return self._pipelines.get(sha)
 
     def reply(self, project_id: int, iid: int, discussion_id: str, body: str) -> int:
+        self._check_mr(project_id, iid)
         self.calls.append(("reply", project_id, iid, discussion_id, body))
         return self.add_note(discussion_id, self._me, body)
 
     def resolve(self, project_id: int, iid: int, discussion_id: str) -> None:
+        self._check_mr(project_id, iid)
         self.calls.append(("resolve", project_id, iid, discussion_id))
         self._find(discussion_id).resolved = True
 
