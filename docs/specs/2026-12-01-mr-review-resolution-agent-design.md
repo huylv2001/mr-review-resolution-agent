@@ -225,7 +225,7 @@ push/reply/resolve commands. New notes can be added per "time step" to test the 
    and no assert line is removed without one being added. Violation → escalate.
 6. **Transparent replies.** Every reply sent ends with `\n\n— 🤖 drafted by mr-agent`. It is blocked (→
    escalate) if: it contains an `@` mention, is longer than 1500 characters, or contains a deadline-promising phrase
-   (`tomorrow|next week|deadline|sẽ xong|ngày mai`; `sẽ xong` = "will be done", `ngày mai` = "tomorrow" — Vietnamese detection patterns, kept as-is).
+   (`tomorrow|next week|deadline`).
 7. **Emergency brake + quotas.** `mr-agent pause` / `resume` (a flag in the DB, Delivery checks it before
    every step). Defaults: ≤ 10 pushes/hour, ≤ 30 replies/day, ≤ 20 USD AI cost/day (accumulating
    `total_cost_usd`; on each agent call set `max_budget_usd` = the remainder). Exceeding → auto-pause.

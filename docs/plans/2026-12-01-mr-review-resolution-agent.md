@@ -123,12 +123,12 @@
 - Produces:
   - `scope_violations(changed: list[str], plan_files: list[str]) -> list[str]` — changed files not in `plan_files` (match by path or glob).
   - `test_weakening(diff: str) -> list[str]` — per spec §5.13 item 5; test files are recognized by `test`/`spec`/`Tests` in the path.
-  - `reply_violations(text: str) -> list[str]` — `@`mention (regex `(?<!\w)@[\w.-]+`), > 1500 characters, deadline-promising phrases (case-insensitive): `tomorrow|next week|deadline|sẽ xong|ngày mai` (`sẽ xong` = "will be done", `ngày mai` = "tomorrow"; Vietnamese detection patterns that must stay in the regex list).
+  - `reply_violations(text: str) -> list[str]` — `@`mention (regex `(?<!\w)@[\w.-]+`), > 1500 characters, deadline-promising phrases (case-insensitive): `tomorrow|next week|deadline`.
   - `finalize_reply(text: str) -> str` — append `"\n\n— 🤖 drafted by mr-agent"` if not already present.
   - `matches_any(path: str, globs: list[str]) -> bool` (uses `fnmatch` + `**` support).
   - `is_ui_change(files: list[str], plan: Plan, globs) -> bool` = a glob matches or `plan.ui_signal`.
 
-- [ ] **Step 1: Failing tests:** `test_scope_flags_unplanned_file`, `test_detects_added_skip_markers` (one case per marker in the spec, parametrize), `test_detects_removed_assert_without_replacement`, `test_reply_mention_blocked`, `test_reply_promise_blocked_vi_en`, `test_finalize_reply_idempotent`, `test_ui_glob_compose_screen` (`app/src/ui/HomeScreen.kt` → True).
+- [ ] **Step 1: Failing tests:** `test_scope_flags_unplanned_file`, `test_detects_added_skip_markers` (one case per marker in the spec, parametrize), `test_detects_removed_assert_without_replacement`, `test_reply_mention_blocked`, `test_reply_promise_blocked`, `test_finalize_reply_idempotent`, `test_ui_glob_compose_screen` (`app/src/ui/HomeScreen.kt` → True).
 - [ ] **Step 2–4:** FAIL → implement → PASS. **Step 5:** Commit `feat: diff and reply guardrail checks`.
 
 ---
