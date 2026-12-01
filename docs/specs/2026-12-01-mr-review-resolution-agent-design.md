@@ -215,6 +215,18 @@ push/reply/resolve commands. New notes can be added per "time step" to test the 
    filtered). A guard (the SDK's `can_use_tool`) denies: `git push|remote|config|reset --hard|checkout`
    to another branch, `curl`, `wget`, `ssh`, `scp`, `nc`, `security` (keychain), and any
    Read/Edit/Write/Bash cwd path outside the worktree. Only the Delivery layer (Python) may push.
+   **Layering (Claude's call after security review, R10):** the coding agent must run tests, which is
+   arbitrary code execution, so the command guard is a *best-effort policy layer*, not the control. The
+   controls are:
+   - **OS sandbox** (Agent SDK `sandbox`): enabled, no unsandboxed commands, no auto-allow, network
+     with no allowed domains, filesystem writes limited to the worktree, no Mach lookup of the Keychain
+     service. If the installed SDK cannot express one of these, `implement` refuses to run.
+   - **Git hardening in the agent env:** `core.hooksPath=/dev/null`, `core.fsmonitor=false` injected via
+     `GIT_CONFIG_*`, which the agent cannot override.
+   - **Pre-push secret scan (Delivery):** the diff and reply must not contain the GitLab token, any value
+     of the agent's `ANTHROPIC_*`/`CLAUDE_CODE_OAUTH_TOKEN` env, or common secret patterns
+     (private keys, `glpat-`, `ghp_`, `sk-ant-`, AWS keys) → escalate, never push.
+   - **Human approval** of the exact diff (item 3).
 3. **What is approved is what is sent.** On approve, record `sha256(diff)` and `sha256(reply)`. Delivery recomputes them;
    a mismatch → back to AWAITING_APPROVAL.
 4. **Only trusted people may steer the agent.** Only process threads whose latest note (not by the
