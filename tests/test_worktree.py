@@ -1,3 +1,4 @@
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -215,3 +216,40 @@ def test_diff_range_is_commit_to_commit(repos, home):
     _commit_file(wt, "d.txt", "d\n")
     diff = wtm.diff_range(wt, base, sha)
     assert "+a" in diff and "+b" in diff and "uncommitted" not in diff and "+d" not in diff
+
+
+def test_git_never_runs_hooks_or_fsmonitor(repos, home, monkeypatch):
+    seen = []
+    real = subprocess.run
+
+    def spy(argv, *a, **kw):
+        seen.append(argv)
+        return real(argv, *a, **kw)
+
+    _, _, project, wt = setup(repos, home)
+    base = git(wt, "rev-parse", "HEAD")
+    monkeypatch.setattr(wtm.subprocess, "run", spy)
+    shutil.rmtree(wt)
+    wt = wtm.ensure_worktree(project, mr(), home)
+    _commit_file(wt, "a.txt", "a\n")
+    wtm.ensure_worktree(project, mr(), home)
+    wtm.diff_since(wt, base)
+    wtm.reset_to(wt, base)
+    git_calls = [a for a in seen if a[0] == "git"]
+    assert git_calls
+    for argv in git_calls:
+        assert argv[1:5] == ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"], argv
+
+
+def test_hooks_in_worktree_do_not_run(repos, home):
+    _, _, _, wt = setup(repos, home)
+    hooks = Path(git(wt, "rev-parse", "--git-common-dir")).resolve() / "hooks"
+    if not hooks.is_absolute():
+        hooks = wt / hooks
+    hooks.mkdir(parents=True, exist_ok=True)
+    marker = wt.parent / "hook-ran"
+    for name in ("pre-commit", "post-commit", "post-checkout", "post-merge"):
+        (hooks / name).write_text(f"#!/bin/sh\ntouch {marker}\n")
+        (hooks / name).chmod(0o755)
+    _commit_file(wt, "a.txt", "a\n")
+    assert not marker.exists()

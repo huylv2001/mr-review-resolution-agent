@@ -8,11 +8,12 @@ from pathlib import Path
 from mr_agent.config import ProjectConfig
 from mr_agent.models import MergeRequest
 
-_NO_HOOKS = ["-c", "core.hooksPath=/dev/null"]
+_SAFE = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
 
 
 def _git(cwd: Path | str, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", *args], cwd=cwd, check=check, capture_output=True, text=True)
+    """Every git call runs with hooks and fsmonitor disabled: the worktree content is untrusted."""
+    return subprocess.run(["git", *_SAFE, *args], cwd=cwd, check=check, capture_output=True, text=True)
 
 
 def _branch(mr: MergeRequest) -> str:
@@ -56,7 +57,7 @@ def ensure_worktree(project: ProjectConfig, mr: MergeRequest, home: Path) -> Pat
         if _git(clone, "rev-list", "--count", f"{remote}..{branch}").stdout.strip() != "0":
             raise WorktreeDiverged(f"{branch} has unpushed commits and its worktree is missing")
     wt.parent.mkdir(parents=True, exist_ok=True)
-    _git(clone, *_NO_HOOKS, "worktree", "add", "--track", "-B", branch, str(wt), remote)
+    _git(clone, "worktree", "add", "--track", "-B", branch, str(wt), remote)
     return wt
 
 
@@ -88,14 +89,14 @@ def diff_since(wt: Path, base_sha: str) -> tuple[str, list[str], int]:
 
 def diff_range(wt: Path, base: str, sha: str) -> str:
     """Commit-to-commit diff base..sha (never the working tree): what a push of `sha` adds on top of `base`."""
-    opts = ["-c", "core.quotepath=off", "-c", "core.fsmonitor=false", "diff", "--binary", "--no-renames",
+    opts = ["-c", "core.quotepath=off", "diff", "--binary", "--no-renames",
             "--no-ext-diff", "--no-textconv"]
     return _git(wt, *opts, base, sha).stdout
 
 
 def commit(wt: Path, message: str) -> str:
     _git(wt, "add", "-A")
-    _git(wt, *_NO_HOOKS, "commit", "-m", message)
+    _git(wt, "commit", "-m", message)
     return _git(wt, "rev-parse", "HEAD").stdout.strip()
 
 
@@ -117,7 +118,7 @@ def parents_and_message(wt: Path, sha: str) -> tuple[list[str], str]:
 
 def drop_commit(wt: Path, sha: str) -> bool:
     """Remove one commit from the branch history. Aborts and returns False on conflict."""
-    r = _git(wt, *_NO_HOOKS, "rebase", "--onto", f"{sha}^", sha, check=False)
+    r = _git(wt, "rebase", "--onto", f"{sha}^", sha, check=False)
     if r.returncode == 0:
         return True
     _git(wt, "rebase", "--abort", check=False)
@@ -148,7 +149,7 @@ def worktree_fingerprint(wt: Path) -> str:
             env = {**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
             for args in (("add", "-A"), ("write-tree",)):
                 proc = subprocess.run(
-                    ["git", "-c", "core.fsmonitor=false", *args], cwd=wt, env=env, check=True,
+                    ["git", *_SAFE, *args], cwd=wt, env=env, check=True,
                     capture_output=True, text=True)
         return proc.stdout.strip()
     except (subprocess.CalledProcessError, OSError) as e:

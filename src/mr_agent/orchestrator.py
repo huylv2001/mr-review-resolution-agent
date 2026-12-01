@@ -21,7 +21,7 @@ from mr_agent.guards.diff_checks import reply_violations
 from mr_agent.guards.secret_scan import added_lines, delivery_secrets, secret_scan
 from mr_agent.models import TERMINAL, Discussion, MergeRequest, State, ValidationReport, WorkItem
 from mr_agent.store import Store
-from mr_agent.validation import build_report, run_checks
+from mr_agent.validation import ValidationSandboxUnavailable, build_report, run_checks
 
 WORK_STATES = {State.NEW, State.TRIAGED, State.PLANNED, State.IMPLEMENTING, State.VALIDATING}
 PUSHED_STATES = {State.DELIVERED, State.AWAITING_CI}  # CI follow-up, reply and resolve need no worktree
@@ -222,7 +222,12 @@ async def _implement_and_validate(ctx, project, wt, item, discussion) -> None:
     out = await _agent_call(ctx, lambda budget: implement(
         ctx.runner, wt, item.plan, render_comment(discussion), ctx.cfg, budget))
     ctx.store.transition(item, State.VALIDATING, "implemented")
-    checks = run_checks(wt, project, ctx.cfg.thread_timeout_s)
+    try:
+        checks = run_checks(wt, project, ctx.cfg.thread_timeout_s)
+    except ValidationSandboxUnavailable as e:
+        wtm.reset_to(wt, item.base_sha)
+        _escalate(ctx, item, f"validation sandbox unavailable: {e}")
+        return
     report = build_report(wt, item.base_sha, item.plan, out or {}, checks, ctx.cfg)
     report.violations += _agent_violations(out) + _reply_secrets(ctx, item.plan.draft_reply)
     report.violations += [f"diff: {v}" for v in secret_scan([added_lines(report.diff)], ctx.secrets())]
