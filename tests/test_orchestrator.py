@@ -81,6 +81,27 @@ def test_worktree_diverged_escalates(orch, monkeypatch):
     assert orch.runner.calls == []
 
 
+def test_diverged_worktree_keeps_pushed_items_on_ci_and_escalates_unpushed(orch, monkeypatch):
+    orch.run_once()
+    a = delivery.approve(orch.store, orch.item("d1"), None, orch.wt)
+    orch.run_once()
+    assert orch.item("d1").state == State.AWAITING_CI and orch.remote_head() == a.commit_sha
+    b = orch.store.upsert_item(1, 7, "d9", 200, base_sha=a.commit_sha)
+    b.state, b.plan = State.PLANNED, a.plan
+    orch.store.save(b)
+
+    def boom(*args, **kw):
+        raise wtm.WorktreeDiverged("mr-agent/1-7 diverged from origin/feature/x")
+
+    monkeypatch.setattr(orchestrator.wtm, "ensure_worktree", boom)
+    orch.gl.set_pipeline(a.commit_sha, "success")
+    orch.run_once()
+    assert orch.item("d1").state == State.DONE
+    assert [c[0] for c in orch.gl.calls] == ["reply", "resolve"]
+    assert orch.item("d9").state == State.ESCALATED
+    assert orch.reasons(b.id)[-1].startswith("worktree diverged: ")
+
+
 # --- carry 4: resolution call ---
 
 def test_resolution_reads_worktree_and_guidance(orch):

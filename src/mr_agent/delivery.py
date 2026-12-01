@@ -152,9 +152,11 @@ def _reply_problems(item: WorkItem, secrets: list[str]) -> list[str]:
     return problems
 
 
-def deliver_step(gl: GitLabClient, store: Store, item: WorkItem, cfg: Config, wt: Path, now: float | None,
+def deliver_step(gl: GitLabClient, store: Store, item: WorkItem, cfg: Config, wt: Path | None, now: float | None,
                  token_provider: Callable[[], str] | None = None) -> WorkItem:
-    """Advance one item by one delivery step. See module docstring for the failure contract."""
+    """Advance one item by one delivery step. See module docstring for the failure contract.
+
+    `wt` is only used to push an APPROVED code item; DELIVERED/AWAITING_CI steps accept None."""
     if item.state not in (State.APPROVED, State.DELIVERED, State.AWAITING_CI) or store.get_flag("paused"):
         return item
     token = (token_provider or _default_token(cfg))()
@@ -167,6 +169,8 @@ def deliver_step(gl: GitLabClient, store: Store, item: WorkItem, cfg: Config, wt
                 return item
             if item.approved_sha is None:
                 return _reply_only_step(gl, store, item, cfg, secrets)
+            if wt is None:
+                raise ValueError("pushing an approved commit needs the worktree")
             return _push_step(gl, store, item, cfg, wt, secrets)
         if item.state == State.DELIVERED:
             return store.transition(item, State.AWAITING_CI, "awaiting_ci")

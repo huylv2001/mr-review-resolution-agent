@@ -24,7 +24,8 @@ from mr_agent.store import Store
 from mr_agent.validation import build_report, run_checks
 
 WORK_STATES = {State.NEW, State.TRIAGED, State.PLANNED, State.IMPLEMENTING, State.VALIDATING}
-DELIVERY_STATES = {State.APPROVED, State.DELIVERED, State.AWAITING_CI}
+PUSHED_STATES = {State.DELIVERED, State.AWAITING_CI}  # CI follow-up, reply and resolve need no worktree
+DELIVERY_STATES = {State.APPROVED} | PUSHED_STATES
 CONTEXT_LINES = 20
 REVERT_WINDOW_S = 14 * 86400
 _ITEM_TRAILER = "mr-agent-item:"
@@ -71,9 +72,12 @@ async def process_mr(ctx: Context, mr: MergeRequest) -> None:
     try:
         wt = wtm.ensure_worktree(project, mr, ctx.home or config.home())
     except wtm.WorktreeDiverged as e:
+        # Unpushed work depends on the worktree: a human must sort it out. Pushed items only need GitLab.
         for item in active:
-            if item.state != State.ESCALATED:
+            if item.state not in PUSHED_STATES | {State.ESCALATED}:
                 _escalate(ctx, item, f"worktree diverged: {e}")
+        for item in _delivery_items(ctx, mr, PUSHED_STATES):
+            _deliver(ctx, mr, None, item)
         return
 
     discussions = {d.id: d for d in ctx.gl.list_discussions(mr.project_id, mr.iid)}
@@ -84,9 +88,8 @@ async def process_mr(ctx: Context, mr: MergeRequest) -> None:
                 await _run_item(ctx, mr, project, wt, item, discussions.get(item.discussion_id))
             except _Paused:
                 return
-    for item in store.list(DELIVERY_STATES):
-        if (item.project_id, item.mr_iid) == (mr.project_id, mr.iid):
-            _deliver(ctx, mr, wt, item)
+    for item in _delivery_items(ctx, mr, DELIVERY_STATES):
+        _deliver(ctx, mr, wt, item)
     _check_reverts(ctx, mr, wt, reverts)
 
 
@@ -261,9 +264,16 @@ def _escalate(ctx, item: WorkItem, reason: str) -> None:
 
 # --- delivery and after-delivery checks ---
 
-def _deliver(ctx, mr, wt, item: WorkItem) -> None:
-    """Run delivery steps until the item stops moving (APPROVED -> AWAITING_CI -> DONE can happen in one pass)."""
-    while item.state in DELIVERY_STATES and not _waits_for_earlier_commit(ctx, wt, item):
+def _delivery_items(ctx, mr, states: set[State]) -> list[WorkItem]:
+    return [i for i in ctx.store.list(states) if (i.project_id, i.mr_iid) == (mr.project_id, mr.iid)]
+
+
+def _deliver(ctx, mr, wt: Path | None, item: WorkItem) -> None:
+    """Run delivery steps until the item stops moving (APPROVED -> AWAITING_CI -> DONE can happen in one pass).
+
+    wt None (diverged worktree): only already-pushed items may advance; pushing needs the worktree."""
+    states = DELIVERY_STATES if wt is not None else PUSHED_STATES
+    while item.state in states and not _waits_for_earlier_commit(ctx, wt, item):
         before = item.state
         item = delivery.deliver_step(ctx.gl, ctx.store, item, ctx.cfg, wt, ctx.now(),
                                      token_provider=ctx.token_provider)

@@ -616,3 +616,18 @@ def test_approved_without_sha_but_with_diff_requires_reapproval(env):
     env.item.approved_sha = None  # a code approval must never be delivered as reply-only
     env.store.save(env.item)
     assert env.step().state == State.AWAITING_APPROVAL and env.gl.calls == []
+
+
+def test_push_without_worktree_keeps_state_and_audits(env):
+    env.approve()
+    env.item = delivery.deliver_step(env.gl, env.store, env.item, env.cfg, None, None, token_provider=provider)
+    assert env.item.state == State.APPROVED and env.kinds("push") == []
+    assert "needs the worktree" in env.kinds("error")[0]["error"]
+
+
+def test_ci_step_works_without_worktree(env):
+    env.approve()
+    env.step()
+    env.gl.set_pipeline(env.item.approved_sha, "success")
+    env.item = delivery.deliver_step(env.gl, env.store, env.item, env.cfg, None, None, token_provider=provider)
+    assert env.item.state == State.DONE
