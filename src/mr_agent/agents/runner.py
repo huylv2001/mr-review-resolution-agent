@@ -1,7 +1,14 @@
 """Thin seam over the Claude Agent SDK so agents can be tested with a fake runner."""
+import logging
 from typing import Any, Protocol
 
 from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, query
+
+log = logging.getLogger(__name__)
+
+
+def log_deny(tool: str, tool_input: dict, reason: str) -> None:
+    log.warning("guard denied %s: %s", tool, reason)
 
 
 class AgentRunner(Protocol):

@@ -1,21 +1,13 @@
-import logging
 import tempfile
 from pathlib import Path
 
 from claude_agent_sdk import ClaudeAgentOptions
 
 from mr_agent.agents.prompts import PLAN_SCHEMA, RESOLUTION_SYSTEM, escape_untrusted
-from mr_agent.agents.runner import AgentRunner
+from mr_agent.agents.runner import AgentRunner, log_deny
 from mr_agent.config import Config
-from mr_agent.guards.agent_guard import agent_env, make_can_use_tool
+from mr_agent.guards.agent_guard import agent_env_overlay, make_can_use_tool, scrub_process_env
 from mr_agent.models import Category, Discussion, MergeRequest, Plan
-
-log = logging.getLogger(__name__)
-
-
-def log_deny(tool: str, tool_input: dict, reason: str) -> None:
-    log.warning("guard denied %s: %s", tool, reason)
-
 
 def render_comment(discussion: Discussion) -> str:
     return "\n".join(f"{n.author.username}: {n.body}" for n in discussion.notes if not n.system)
@@ -41,6 +33,7 @@ async def resolve_comment(
     """One read-only SDK call that turns a review thread into a Plan. `wt` (optional) is the worktree to read."""
     if budget_usd <= 0:
         return None, 0.0
+    scrub_process_env()
     where = f"{discussion.path}:{discussion.line}" if discussion.path else "(general)"
     prompt = (
         f"Merge request: {escape_untrusted(mr.title)}\nLocation: {escape_untrusted(where)}\n"
@@ -58,7 +51,7 @@ async def resolve_comment(
             setting_sources=[],
             can_use_tool=make_can_use_tool(root, on_deny=log_deny),
             cwd=root,
-            env=agent_env(),
+            env=agent_env_overlay(),
             max_turns=cfg.max_turns,
             max_budget_usd=budget_usd,
             model=cfg.model,

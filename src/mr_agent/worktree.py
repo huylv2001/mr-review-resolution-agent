@@ -1,3 +1,4 @@
+import hashlib
 """Per-MR git worktrees: isolated from the user's clone, hooks never run (spec §5.9)."""
 import subprocess
 from pathlib import Path
@@ -105,3 +106,12 @@ def is_reverted(wt: Path, sha: str, branch: str) -> bool:
         return True
     log = _git(wt, "log", f"origin/{branch}", "--grep", f"This reverts commit {sha}", "--format=%H")
     return bool(log.stdout.strip())
+
+
+def worktree_fingerprint(wt: Path) -> str:
+    """sha256 of `git status --porcelain=v1 -z` + `git diff HEAD --binary`; changes when any file changes."""
+    h = hashlib.sha256()
+    for args in (("status", "--porcelain=v1", "-z"), ("diff", "HEAD", "--binary")):
+        h.update(subprocess.run(["git", *args], cwd=wt, check=True, capture_output=True).stdout)
+        h.update(b"\0--\0")
+    return h.hexdigest()

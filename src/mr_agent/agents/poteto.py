@@ -1,4 +1,5 @@
 import dataclasses
+import json
 import logging
 import re
 from pathlib import Path
@@ -8,11 +9,11 @@ from claude_agent_sdk.types import SandboxNetworkConfig, SandboxSettings
 
 from mr_agent.agents import prompts
 from mr_agent.agents.prompts import escape_untrusted
-from mr_agent.agents.resolution import log_deny
-from mr_agent.agents.runner import AgentRunner
+from mr_agent.agents.runner import AgentRunner, log_deny
 from mr_agent.config import Config
-from mr_agent.guards.agent_guard import agent_env, make_can_use_tool
+from mr_agent.guards.agent_guard import agent_env_overlay, make_can_use_tool, scrub_process_env
 from mr_agent.models import Plan
+from mr_agent.worktree import worktree_fingerprint
 
 log = logging.getLogger(__name__)
 _NEEDED_SANDBOX_KEYS = {"enabled", "autoAllowBashIfSandboxed", "allowUnsandboxedCommands", "network"}
@@ -68,19 +69,19 @@ async def implement(
     check_sandbox_support()
     if budget_usd <= 0:
         return None, 0.0
+    scrub_process_env()
     pstack = find_pstack()
     if pstack is None:
         log.warning("pstack plugin not found; running Poteto without it")
-    plan_json = dataclasses.asdict(plan)
-    plan_json["category"] = str(plan.category)
+    plan_json = json.dumps(dataclasses.asdict(plan))
     prompt = (
         f'<review_comment untrusted="true">\n{escape_untrusted(comment)}\n</review_comment>\n'
-        f"Plan (JSON): {plan_json}\n"
+        f'<plan untrusted="true">\n{escape_untrusted(plan_json)}\n</plan>\n'
         f"Worktree: {Path(wt).resolve()}\n"
     )
     options = ClaudeAgentOptions(
         system_prompt=_system_prompt(pstack),
-        tools=["Task", "Read", "Grep", "Glob", "TodoWrite"],
+        tools=["Task", "Read", "Grep", "Glob", "TodoWrite", "Edit", "Write", "Bash"],
         agents={
             "coder": AgentDefinition(
                 description="Implements the plan by editing code and running build/tests.",
@@ -97,10 +98,13 @@ async def implement(
         can_use_tool=make_can_use_tool(wt, on_deny=log_deny),
         sandbox=sandbox_settings(wt),
         cwd=wt,
-        env=agent_env(),
+        env=agent_env_overlay(),
         max_turns=cfg.max_turns,
         max_budget_usd=budget_usd,
         model=cfg.model,
         output_format={"type": "json_schema", "schema": prompts.VERDICT_SCHEMA},
     )
-    return await runner.run(prompt, options)
+    out, cost = await runner.run(prompt, options)
+    if out is not None:
+        out = {**out, "worktree_fingerprint": worktree_fingerprint(wt)}
+    return out, cost

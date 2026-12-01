@@ -15,9 +15,15 @@ This remains a best-effort policy layer, not a security boundary: the allowed bu
 code from the worktree. The hard controls are the OS-level sandbox (Task 9: network off, filesystem
 limits) and the pre-push secret scan (Task 10).
 
-R13 keychain mitigation: the sandbox profile cannot deny Mach lookup of com.apple.SecurityServer, so
-`agent_env()` removes mr-agent's own interpreter dir from PATH and strips VIRTUAL_ENV/PYTHON* variables,
-so the agent cannot reach the venv's `keyring` package and read the stored GitLab token.
+R13 keychain note (residual risk, honest version): the OS sandbox cannot deny Mach lookup of
+com.apple.SecurityServer. `agent_env()` removes mr-agent's own interpreter dir from PATH and strips
+VIRTUAL_ENV/PYTHON* variables, but that only removes the *convenient* `keyring` import path. On this machine
+the venv python is a symlink to the same Homebrew binary `python3` resolves to, so `python3 -m pytest` still
+runs a Keychain-trusted binary and a conftest.py could read the token via ctypes. The residual risk is
+mitigated by network-off + the pre-push secret scan + human approval; the remaining decision is the user's.
+
+The SDK builds the child env as {**os.environ, **options.env}, so dropping keys from a dict does nothing:
+pass `agent_env_overlay()` as options.env (dropped keys blanked) and call `scrub_process_env()` first.
 """
 import glob
 import logging
@@ -478,3 +484,18 @@ def agent_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
         "GIT_CONFIG_KEY_1": "core.fsmonitor", "GIT_CONFIG_VALUE_1": "false",
     })
     return keep
+
+
+def agent_env_overlay(environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """`agent_env()` plus every key it dropped mapped to "" (the SDK merges options.env over os.environ)."""
+    source = dict(os.environ if environ is None else environ)
+    kept = agent_env(source)
+    return {**{k: "" for k in source if k not in kept}, **kept}
+
+
+def scrub_process_env() -> None:
+    """Delete from os.environ the keys agent_env() drops (ANTHROPIC_*/CLAUDE_CODE_OAUTH_TOKEN are kept)."""
+    kept = agent_env()
+    for k in list(os.environ):
+        if k not in kept:
+            del os.environ[k]

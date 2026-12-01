@@ -172,3 +172,17 @@ def test_ensure_missing_dir_recreates_when_nothing_to_lose(repos, home):
     _, _, project, wt = setup(repos, home)
     shutil.rmtree(wt)
     assert wtm.ensure_worktree(project, mr(), home) == wt and (wt / "calc.py").exists()
+
+
+def test_worktree_fingerprint_tracks_changes(repos, home):
+    _, _, _, wt = setup(repos, home)
+    a = wtm.worktree_fingerprint(wt)
+    assert a == wtm.worktree_fingerprint(wt)
+    (wt / "new.py").write_text("x\n")
+    b = wtm.worktree_fingerprint(wt)
+    assert b != a
+    (wt / "calc.py").write_text("changed\n")
+    c = wtm.worktree_fingerprint(wt)
+    assert c != b
+    (wt / "calc.py").write_text("changed again\n")
+    assert wtm.worktree_fingerprint(wt) != c

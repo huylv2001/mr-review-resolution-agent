@@ -3,7 +3,7 @@ import asyncio
 import pytest
 from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny, ToolPermissionContext
 
-from mr_agent.guards.agent_guard import agent_env, check_tool, make_can_use_tool
+from mr_agent.guards.agent_guard import agent_env, agent_env_overlay, check_tool, scrub_process_env, make_can_use_tool
 
 
 @pytest.fixture
@@ -288,3 +288,20 @@ def test_agent_env_removes_own_python_from_path(monkeypatch, tmp_path):
 
 def test_agent_tool_allowed_like_task(wt):
     assert check_tool("Agent", {"prompt": "x"}, wt)[0] is True
+
+
+def test_agent_env_overlay_blanks_dropped_keys():
+    environ = {"GITLAB_TOKEN": "t", "VIRTUAL_ENV": "/v", "PYTHONHOME": "/h", "HOME": "/h", "ANTHROPIC_API_KEY": "k"}
+    o = agent_env_overlay(environ)
+    assert o["GITLAB_TOKEN"] == "" and o["VIRTUAL_ENV"] == "" and o["PYTHONHOME"] == ""
+    assert o["HOME"] == "/h" and o["ANTHROPIC_API_KEY"] == "k" and o["GIT_CONFIG_KEY_0"] == "core.hooksPath"
+
+
+def test_scrub_process_env_deletes_dropped_keys(monkeypatch):
+    import os
+    monkeypatch.setenv("GITLAB_TOKEN", "t")
+    monkeypatch.setenv("PYTHONPATH", "/p")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    scrub_process_env()
+    assert "GITLAB_TOKEN" not in os.environ and "PYTHONPATH" not in os.environ
+    assert os.environ["ANTHROPIC_API_KEY"] == "k"

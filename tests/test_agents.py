@@ -84,9 +84,11 @@ def test_zero_budget_skips_call(tmp_path):
 
 def poteto_opts(tmp_path, monkeypatch, base=None):
     monkeypatch.setattr(poteto, "check_sandbox_support", lambda: None)
+    monkeypatch.setattr(poteto, "worktree_fingerprint", lambda wt: "fp123")
     r = FakeRunner({"reviewer_verdict": "resolves", "reviewer_notes": "ok"})
     out, cost = run(implement(r, tmp_path, PLAN, "rename x", CFG, 2.0))
-    assert out == {"reviewer_verdict": "resolves", "reviewer_notes": "ok"} and cost == 0.5
+    assert out == {"reviewer_verdict": "resolves", "reviewer_notes": "ok", "worktree_fingerprint": "fp123"}
+    assert cost == 0.5
     return r.calls[0]
 
 
@@ -98,10 +100,58 @@ def test_poteto_tester_cannot_edit(tmp_path, monkeypatch):
     assert set(opts.agents) == {"coder", "tester_reviewer"}
 
 
+def _child_env(options, monkeypatch):
+    """Run the SDK transport's connect() with open_process stubbed; return the env= it would give the child."""
+    import anyio
+    from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
+
+    seen = {}
+
+    async def fake_open_process(cmd, **kw):
+        seen.update(kw)
+        raise RuntimeError("stop")
+
+    monkeypatch.setattr(anyio, "open_process", fake_open_process)
+    options.cli_path = "/bin/echo"
+    t = SubprocessCLITransport(prompt="x", options=options)
+    with pytest.raises(Exception):
+        run(t.connect())
+    return seen["env"]
+
+
 def test_poteto_env_has_no_token(tmp_path, monkeypatch):
-    monkeypatch.setenv("GITLAB_TOKEN", "glpat-secret")
+    for k, v in {"GITLAB_TOKEN": "glpat-secret", "GH_TOKEN": "g", "VIRTUAL_ENV": "/v", "PYTHONPATH": "/p",
+                 "ANTHROPIC_API_KEY": "keep"}.items():
+        monkeypatch.setenv(k, v)
+    for build in ("poteto", "resolution"):
+        if build == "poteto":
+            _, opts = poteto_opts(tmp_path, monkeypatch)
+        else:
+            r = FakeRunner(PLAN_DICT)
+            resolve(r)
+            opts = r.calls[0][1]
+        env = _child_env(opts, monkeypatch)
+        for k in ("GITLAB_TOKEN", "GH_TOKEN", "VIRTUAL_ENV", "PYTHONPATH"):
+            assert not env.get(k), k
+        assert env["GIT_CONFIG_VALUE_0"] == "/dev/null" and env["GIT_CONFIG_KEY_0"] == "core.hooksPath"
+        assert env["ANTHROPIC_API_KEY"] == "keep"
+
+
+def test_agents_scrub_process_env(tmp_path, monkeypatch):
+    import os
+    monkeypatch.setenv("GITLAB_TOKEN", "t")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    poteto_opts(tmp_path, monkeypatch)
+    assert "GITLAB_TOKEN" not in os.environ and os.environ["ANTHROPIC_API_KEY"] == "k"
+    monkeypatch.setenv("GITLAB_TOKEN", "t")
+    resolve(FakeRunner(PLAN_DICT))
+    assert "GITLAB_TOKEN" not in os.environ
+
+
+def test_poteto_parent_tools_cover_coder(tmp_path, monkeypatch):
     _, opts = poteto_opts(tmp_path, monkeypatch)
-    assert "GITLAB_TOKEN" not in opts.env and "glpat-secret" not in opts.env.values()
+    assert {"Task", "Edit", "Write", "Bash"} <= set(opts.tools)
+    assert not opts.allowed_tools
 
 
 def test_options_never_auto_allow(tmp_path, monkeypatch):
@@ -119,10 +169,12 @@ def test_options_never_auto_allow(tmp_path, monkeypatch):
 
 def test_poteto_prompt_isolates_tester_and_wraps_comment(tmp_path, monkeypatch):
     prompt, opts = poteto_opts(tmp_path, monkeypatch)
-    assert '<review_comment untrusted="true">' in prompt and "calc.py" in prompt
+    assert '<review_comment untrusted="true">' in prompt and '<plan untrusted="true">' in prompt
+    assert '"files": ["calc.py"]' in prompt
     sp = opts.system_prompt
     text = sp if isinstance(sp, str) else sp["append"]
     assert "git diff" in text and "reasoning" in text and "tester_reviewer" in text
+    assert "invalidates" in text
     assert opts.agents["tester_reviewer"].prompt
 
 
