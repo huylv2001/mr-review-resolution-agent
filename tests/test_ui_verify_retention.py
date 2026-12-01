@@ -143,3 +143,14 @@ def test_nothing_pending_means_no_spawn(tmp_path):
         eid = env.store.evidence_start(it.id, env.c2, "ios", 1, 1.0)
         env.store.evidence_finish(eid, "ok", "", "s", [])
     assert spawn(env, p) is False and p.calls == []
+
+
+def test_forget_mr_also_removes_screenshots_that_no_row_names(home, store):
+    it = make_item(store)
+    d = home / "evidence" / str(it.id) / ("d" * 40)  # an interrupted run: files on disk, row has dir ""
+    d.mkdir(parents=True)
+    (d / "1.png").write_bytes(b"png")
+    eid = store.evidence_start(it.id, "d" * 40, "ios", 1, 1.0)
+    store.evidence_finish(eid, "error", "", "timed out", [])
+    forget_mr(store, 1, 7)
+    assert not d.exists() and not (home / "evidence" / str(it.id)).exists()

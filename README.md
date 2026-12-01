@@ -219,7 +219,7 @@ app_path = "out/SeeNow.app"                 # must end up INSIDE the build copy:
 `MR_AGENT_BUILD_DIR` (a persistent per-project cache, so later builds are incremental). Only the build is sandboxed
 (no outbound network except localhost, no Keychain, writes only to the copy, temp dirs, caches and the build cache), so
 dependencies must already be cached. `max_usd` is the total budget of one run; the spike measured about $0.50 for one
-small item, so raise it for MRs with several UI items. A failed or killed run is charged the whole budget.
+small item, so raise it for MRs with several UI items. The whole `max_usd` is reserved when the agent session starts and the unused part is refunded when it ends normally, so a failed, timed-out or killed run is charged all of it.
 
 Evidence lives in `~/.config/mr-agent/evidence/<item>/<commit>/` (mode `0700`). It is deleted when the MR is merged or
 closed, 14 days after the item ends, or at once with `mr-agent ui-verify --purge`.
@@ -228,7 +228,10 @@ closed, 14 days after the item ends, or at once with `mr-agent ui-verify --purge
 sandbox. They are mr-agent's own code; the model can only call three Maestro tools (`inspect_screen`, `take_screenshot`
 and `run` with an inline flow), and every flow is checked against an allowlist: no scripts (JavaScript has network
 access), no `runFlow`, `openLink`, state or keychain commands, no file arguments, no cloud tools. The app under test is
-the agent's own change and runs on the simulator with your Mac's network.
+the agent's own change and runs on the simulator with your Mac's network. Through the UI the model can still reach
+other apps on that simulator (Safari, Settings) and, with them, the network: `launchApp` is pinned to your app and
+`pressKey` is limited to Enter, Backspace and Tab, but edge swipes and links inside the app cannot be blocked. Treat
+the simulator as disposable (it is erased before every run) and do not sign in to anything on it.
 
 Smoke checklist before relying on it: run the spike steps in `docs/specs/2026-12-01-ui-verifier-spike.md`; verify one
 MR end to end and open the screenshots; break `build_cmd` on purpose (expect `error: build failed`); kill the process

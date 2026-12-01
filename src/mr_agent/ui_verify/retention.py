@@ -18,15 +18,16 @@ DAY_S = 86400
 def _remove_dirs(store: Store, item_ids: list[int], home: Path) -> int:
     root = (Path(home) / "evidence").resolve()
     removed = 0
-    for d in store.evidence_dirs_for_items(item_ids):
+    for d in store.evidence_dirs_for_items(item_ids):  # recorded directories (kept only if inside the root)
         p = Path(d).resolve()
-        if p.is_dir() and root in p.parents:
+        if p.is_dir() and root in p.parents and p.parent != root:
             shutil.rmtree(p, ignore_errors=True)
             removed += 1
-    for i in item_ids:  # the now-empty <item_id> directory
-        parent = root / str(i)
-        if parent.is_dir() and not any(parent.iterdir()):
-            parent.rmdir()
+    for i in item_ids:  # everything under <item_id>, including screenshots of an interrupted run no row names
+        tree = root / str(i)
+        if tree.is_dir() and root in tree.parents:
+            removed += sum(1 for c in tree.iterdir() if c.is_dir())
+            shutil.rmtree(tree, ignore_errors=True)
     store.evidence_forget(item_ids)
     return removed
 

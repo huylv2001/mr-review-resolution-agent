@@ -182,9 +182,45 @@ class Store:
         rows = self.conn.execute("SELECT * FROM evidence WHERE status='running' ORDER BY id").fetchall()
         return [self._evidence(r) for r in rows]
 
-    def evidence_reap(self, is_alive) -> list[int]:
-        """Mark `running` rows whose process is gone as `error: interrupted`; return their ids."""
-        dead = [e.id for e in self.evidence_running() if e.pid is None or not is_alive(e.pid)]
+    @staticmethod
+    def _stale(e: Evidence, is_alive, now: float | None, max_age_s: float | None) -> bool:
+        """A `running` row is stale when its process is gone, or it is older than any run can last (a recycled pid)."""
+        return (e.pid is None or not is_alive(e.pid)
+                or (max_age_s is not None and now is not None and now - e.started_at > max_age_s))
+
+    def evidence_claim(self, item_ids: list[int], tip_sha: str, platform: str, pid: int, now: float, is_alive,
+                       max_age_s: float | None = None) -> list[int] | None:
+        """Atomically: reap stale `running` rows, and if none is live start one `running` row per item.
+
+        Returns the new row ids, or None when a live verification already runs. One `BEGIN IMMEDIATE` transaction,
+        so two processes starting at the same moment cannot both win."""
+        if self.conn.in_transaction:
+            self.conn.commit()
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            live = False
+            for e in [self._evidence(r) for r in self.conn.execute("SELECT * FROM evidence WHERE status='running'")]:
+                if self._stale(e, is_alive, now, max_age_s):
+                    self.conn.execute("UPDATE evidence SET status='error', summary='interrupted', pid=NULL WHERE id=?",
+                                      (e.id,))
+                else:
+                    live = True
+            if live:
+                self.conn.commit()
+                return None
+            ids = [self.conn.execute(
+                "INSERT INTO evidence (item_id, tip_sha, platform, status, pid, started_at, created_at)"
+                " VALUES (?,?,?,?,?,?,?)", (i, tip_sha, platform, "running", pid, now, now)).lastrowid
+                for i in item_ids]
+            self.conn.commit()
+            return ids
+        except BaseException:
+            self.conn.rollback()
+            raise
+
+    def evidence_reap(self, is_alive, now: float | None = None, max_age_s: float | None = None) -> list[int]:
+        """Mark stale `running` rows as `error: interrupted`; return their ids."""
+        dead = [e.id for e in self.evidence_running() if self._stale(e, is_alive, now, max_age_s)]
         for eid in dead:
             self.evidence_finish(eid, "error", "", "interrupted", [])
         return dead

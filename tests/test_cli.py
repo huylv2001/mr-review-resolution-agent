@@ -734,3 +734,18 @@ def test_module_entry_point_runs():
     import sys
     r = subprocess.run([sys.executable, "-m", "mr_agent", "--help"], capture_output=True, text=True)
     assert r.returncode == 0 and "ui-verify" in r.stdout
+
+
+def test_ui_verify_turns_sigterm_into_an_interrupt_so_cleanup_runs(home, monkeypatch):
+    import signal
+    store, item = new_item(home, kind="code_change", category=Category.null_check)
+    _uv_config(1)
+    monkeypatch.setattr(cli, "verify_mr", _fake_verify([], []))
+    before = signal.getsignal(signal.SIGTERM)
+    try:
+        invoke("ui-verify", "7")
+        handler = signal.getsignal(signal.SIGTERM)
+        with pytest.raises(KeyboardInterrupt):
+            handler(signal.SIGTERM, None)
+    finally:
+        signal.signal(signal.SIGTERM, before)

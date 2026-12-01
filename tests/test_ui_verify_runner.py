@@ -9,6 +9,7 @@ from conftest import FakeDevice
 from mr_agent.config import Config, Limits, ProjectConfig, UiVerifyConfig
 from mr_agent.models import Decision, State
 from mr_agent.store import Store
+from mr_agent.ui_verify import build as build_mod
 from mr_agent.ui_verify.runner import tip_sha_of, verify_mr
 
 PID = 4242
@@ -63,10 +64,12 @@ class Env:
         return True, ""
 
     def run(self, **kw):
+        now = kw.pop("now", lambda: 1000.0)
         kw.setdefault("make_device", lambda project_id, uv: self.device)
         kw.setdefault("build", self.build)
         kw.setdefault("alive", lambda pid: False)
-        return asyncio.run(verify_mr(self.store, self.cfg, self.runner, self.home, 1, 7, now=lambda: 1000.0, **kw))
+        kw.setdefault("which", lambda name: f"/usr/bin/{name}")
+        return asyncio.run(verify_mr(self.store, self.cfg, self.runner, self.home, 1, 7, now=now, **kw))
 
 
 class Scripted:
@@ -352,3 +355,98 @@ def test_a_bad_commit_sha_never_reaches_a_path_or_a_row(env):
     for it in env.items:
         for e in env.store.evidence_for_item(it.id):
             assert ".." not in e.dir
+
+
+# --- final review fixes ---
+
+def test_a_killed_run_is_charged_the_whole_budget(env):
+    class Killed(Scripted):
+        async def run(self, prompt, options):
+            raise KeyboardInterrupt  # Ctrl-C / SIGTERM turned into an exception
+
+    env.runner = Killed(env)
+    with pytest.raises(KeyboardInterrupt):
+        env.run()
+    assert env.store.cost_today() == pytest.approx(1.0)
+    assert env.store.evidence_running() == []
+    assert not (env.home / "ui-build" / "1" / env.c2).exists() and env.device.calls[-1] == ("close",)
+
+
+def test_the_unused_reservation_is_refunded_on_a_normal_end(env):
+    env.runner.cost = 0.1
+    env.run()
+    assert env.store.cost_today() == pytest.approx(0.2)  # 2 items x 0.1, not the reserved 1.0
+
+
+def test_a_live_pid_with_an_ancient_row_does_not_block_forever(env):
+    env.store.evidence_start(env.items[0].id, env.c1, "ios", PID, 1.0)  # started at t=1, "now" is 1000+
+    out = env.run(alive=lambda pid: True, now=lambda: 1.0 + 3600 + 900 + 600 + 5)
+    assert [e.status for e in out] == ["ok", "ok"]
+
+
+def test_stale_build_copies_of_other_tips_are_swept(env):
+    stale = env.home / "ui-build" / "1" / env.c1
+    git(env.clone, "worktree", "add", "-q", "--detach", str(stale), env.c1)
+    env.run()
+    assert not stale.exists() and str(stale) not in git(env.clone, "worktree", "list")
+
+
+def after_build(env, change):
+    """A make_device that first applies `change` (runs on the event-loop thread, right after the build)."""
+    def make(project_id, uv):
+        change()
+        return env.device
+    return make
+
+
+def test_pause_during_the_build_stops_before_the_agent(env):
+    out = env.run(make_device=after_build(env, lambda: env.store.set_flag("paused", "user")))
+    assert [e.status for e in out] == ["unavailable", "unavailable"] and "paused" in out[0].summary
+    assert env.runner.calls == 0 and env.store.cost_today() == 0 and env.device.calls[-1] == ("close",)
+
+
+def test_a_used_up_daily_budget_during_the_build_stops_before_the_agent(env):
+    out = env.run(make_device=after_build(env, lambda: env.store.add_cost(19.5)))
+    assert [e.status for e in out] == ["unavailable", "unavailable"] and "budget" in out[0].summary
+    assert env.runner.calls == 0 and env.store.cost_today() == pytest.approx(19.5)
+
+
+def test_pause_between_items_leaves_the_rest_unavailable(env):
+    env.runner.on_call = lambda item_id: env.store.set_flag("paused", "user") if item_id == env.items[0].id else None
+    out = env.run()
+    assert [e.status for e in out] == ["ok", "unavailable"] and env.runner.calls == 1
+
+
+def test_a_timeout_keeps_the_screenshot_directory_in_the_row(tmp_path):
+    env = Env(tmp_path, timeout_s=1)
+
+    class ShootThenHang(Scripted):
+        async def run(self, prompt, options):
+            [matcher] = options.hooks["PreToolUse"]
+            await matcher.hooks[0]({"tool_name": "mcp__maestro__take_screenshot", "tool_input": {}}, "t", None)
+            await asyncio.sleep(5)
+
+    env.runner = ShootThenHang(env)
+    out = env.run()
+    first = out[0]
+    assert first.status == "error" and first.dir == str(env.home / "evidence" / str(env.items[0].id) / env.c2)
+    assert (Path(first.dir) / "1.png").exists()
+
+
+@pytest.mark.parametrize("missing", ["maestro", "xcrun"])
+def test_a_missing_tool_is_unavailable_before_the_build(env, missing):
+    out = env.run(which=lambda name: None if name == missing else f"/usr/bin/{name}")
+    assert [e.status for e in out] == ["unavailable", "unavailable"] and missing in out[0].summary
+    assert env.builds == [] and env.runner.calls == 0 and env.store.evidence_running() == []
+
+
+def test_an_interrupt_during_the_build_kills_it_and_cleans_up(env, monkeypatch):
+    killed = []
+    monkeypatch.setattr(build_mod, "kill_all", lambda: killed.append(1))
+
+    def interrupted(*a, **k):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        env.run(build=interrupted)
+    assert killed and not (env.home / "ui-build" / "1" / env.c2).exists() and env.store.evidence_running() == []

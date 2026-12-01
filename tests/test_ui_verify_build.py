@@ -160,3 +160,18 @@ def test_find_artifact_rejects_a_symlink_escape(tmp_path):
     target.mkdir()
     os.symlink(target, copy / "App.app")
     assert find_artifact(copy, "App.app") is None
+
+
+@needs_sandbox
+def test_kill_all_stops_a_running_build(clone, tmp_path):
+    from mr_agent.ui_verify.build import kill_all
+    marker = tmp_path / "survived"
+    out = []
+    t = threading.Thread(target=lambda: out.append(run_build(clone, f"sleep 30; touch {marker}", tmp_path, head(clone), "d", 60)))
+    t0 = time.time()
+    t.start()
+    time.sleep(1.5)
+    kill_all()
+    t.join(10)
+    assert not t.is_alive() and time.time() - t0 < 15
+    assert out and out[0][0] is False

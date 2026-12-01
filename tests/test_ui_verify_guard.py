@@ -169,3 +169,31 @@ def test_deny_reports_to_on_deny():
     seen = []
     res = run("Bash", {"command": "ls"}, on_deny=lambda tool, inp, why: seen.append((tool, inp, why)))
     assert isinstance(res, PermissionResultDeny) and seen and seen[0][0] == "Bash" and seen[0][2]
+
+
+# --- final review fixes ---
+
+def test_launch_app_scalar_form_must_be_the_configured_app():
+    assert ok(flow(f"- launchApp: {APP}"))
+    assert not ok(flow("- launchApp: com.apple.mobilesafari"))
+
+
+@pytest.mark.parametrize("key", ["Home", "Lock", "Power", "Volume Up", "Volume Down", "Back", "home"])
+def test_press_key_cannot_leave_the_app(key):
+    assert not ok(flow(f"- pressKey: {key}"))
+    assert not ok(flow("- pressKey:", f"    key: {key}"))
+
+
+@pytest.mark.parametrize("key", ["Enter", "Backspace", "Tab"])
+def test_press_key_allows_text_entry_keys(key):
+    assert ok(flow(f"- pressKey: {key}"))
+
+
+@pytest.mark.parametrize("text", [
+    f"appId: com.evil.app\nappId: {APP}\n---\n- tapOn: a\n",       # which one does Maestro keep?
+    f"appId: {APP}\nappId: com.evil.app\n---\n- tapOn: a\n",
+    flow("- tapOn:", "    text: a", "    text: b"),
+    flow("- launchApp:", f"    appId: {APP}", "    appId: com.evil.app"),
+])
+def test_duplicate_keys_are_denied(text):
+    assert not ok(text)

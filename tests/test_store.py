@@ -181,3 +181,42 @@ def test_evidence_item_ids_lists_every_item_with_evidence(store):
     store.evidence_start(5, "b" * 40, "ios", 1, 2.0)
     store.evidence_start(9, SHA, "ios", 1, 3.0)
     assert sorted(store.evidence_item_ids()) == [5, 9]
+
+
+def test_evidence_reap_also_reaps_rows_older_than_max_age(store):
+    old = store.evidence_start(1, SHA, "ios", 111, 1000.0)
+    fresh = store.evidence_start(2, SHA, "ios", 222, 4000.0)
+    # both pids look alive (a recycled pid after a reboot), but one row is far older than any run can last
+    assert store.evidence_reap(lambda pid: True, now=5000.0, max_age_s=2000.0) == [old]
+    assert store.evidence_for_item(2)[0].status == "running" and fresh
+
+
+def test_evidence_claim_reaps_the_dead_and_claims_for_every_item(store):
+    store.evidence_start(9, SHA, "ios", 111, 1.0)
+    ids = store.evidence_claim([1, 2], SHA, "ios", 4242, 10.0, is_alive=lambda pid: False)
+    assert ids is not None and len(ids) == 2
+    assert [store.evidence_for_item(i)[0].status for i in (1, 2)] == ["running", "running"]
+    assert store.evidence_for_item(9)[0].status == "error"
+
+
+def test_evidence_claim_refuses_while_a_live_one_runs(store):
+    assert store.evidence_claim([1], SHA, "ios", 1, 10.0, is_alive=lambda pid: True) is not None
+    assert store.evidence_claim([2], SHA, "ios", 2, 11.0, is_alive=lambda pid: True) is None
+    assert store.evidence_for_item(2) == []
+
+
+def test_evidence_claim_is_exclusive_across_connections(home):
+    import threading
+    path = home / "race.db"
+    Store(path)  # create the schema once
+    results, barrier = [], threading.Barrier(4)
+
+    def worker(n):
+        s = Store(path)  # one connection per thread
+        barrier.wait()
+        results.append(s.evidence_claim([n], SHA, "ios", n, 10.0, is_alive=lambda pid: True))
+
+    threads = [threading.Thread(target=worker, args=(n,)) for n in range(1, 5)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert sum(r is not None for r in results) == 1

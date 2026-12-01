@@ -388,7 +388,11 @@ def cleanup_closed(ctx: Context, open_keys: set[tuple[int, int]]) -> None:
     out (not mine), so GitLab is asked before anything is touched."""
     home = ctx.home or config.home()
     items = ctx.store.list()
-    retention.purge_expired(ctx.store, home, ctx.now())
+    try:  # housekeeping must never stop a pass
+        if ctx.store.evidence_item_ids():
+            retention.purge_expired(ctx.store, home, ctx.now())
+    except Exception as e:
+        ctx.store.audit("error", {"error": f"evidence purge: {type(e).__name__}: {e}"[:300]})
     keys = {(i.project_id, i.mr_iid) for i in items if i.state not in TERMINAL} - open_keys
     for key in sorted(keys):
         project = ctx.cfg.projects.get(key[0])

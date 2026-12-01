@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
+import signal
 import subprocess
 import time
 from pathlib import Path
@@ -352,6 +353,10 @@ def resume() -> None:
 
 # --- UI verification (optional) ---
 
+def _raise_interrupt(signum, frame) -> None:
+    raise KeyboardInterrupt
+
+
 def _purge_evidence(store: Store) -> int:
     """Delete every evidence directory under the evidence root and every evidence row. Returns directories removed."""
     root = config.home() / "evidence"
@@ -390,6 +395,10 @@ def ui_verify(
         project = next(iter(cfg.projects))
     if not any((i.project_id, i.mr_iid) == (project, mr) for i in store.list()):
         fail(f"No items for !{mr} in project {project}.")
+    try:  # SIGTERM must unwind like Ctrl-C so the build is killed and the copy and simulator are cleaned up
+        signal.signal(signal.SIGTERM, _raise_interrupt)
+    except ValueError:  # not the main thread
+        pass
     rows = asyncio.run(verify_mr(store, cfg, SdkRunner(), config.home(), project, mr,
                                  item_ids=[item] if item is not None else None))
     if not rows:

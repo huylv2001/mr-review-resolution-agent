@@ -42,8 +42,21 @@ _ARG_KEYS: dict[str, set[str] | None] = {
 }
 
 
+_KEYS = frozenset({"Enter", "Backspace", "Tab"})  # text-entry keys only: Home/Lock/Power/Volume leave the app
+
+
 class _NoAnchorLoader(yaml.SafeLoader):
-    """SafeLoader that refuses anchors and aliases (and with them merge keys), so a flow is plain data."""
+    """SafeLoader that refuses anchors, aliases (and with them merge keys) and duplicate mapping keys, so a flow is
+    plain data and means the same to every YAML reader (a duplicated `appId` is read differently by different ones)."""
+
+    def construct_mapping(self, node, deep=False):  # noqa: ANN001
+        seen: set = set()
+        for key_node, _ in node.value:
+            key = self.construct_object(key_node, deep=True)
+            if key in seen:
+                raise yaml.YAMLError(f"duplicate key {key!r}")
+            seen.add(key)
+        return super().construct_mapping(node, deep=deep)
 
     def compose_node(self, parent, index):  # noqa: ANN001
         event = self.peek_event()
@@ -89,6 +102,12 @@ def _check_step(step: Any, app_id: str, n: int) -> str | None:
     if name not in ALLOWED_COMMANDS:
         return f"{where}: command {name!r} is not allowed"
     keys = _ARG_KEYS[name]
+    if name == "launchApp" and isinstance(arg, str) and arg != app_id:
+        return f"{where}: launchApp may only launch {app_id!r}"  # the scalar form is an appId too
+    if name == "pressKey":
+        key = arg.get("key") if isinstance(arg, dict) else arg
+        if key not in _KEYS:
+            return f"{where}: pressKey {key!r} is not allowed (only {', '.join(sorted(_KEYS))})"
     if isinstance(arg, dict):
         if (why := _walk(arg, keys, f"{where}.{name}")):
             return why

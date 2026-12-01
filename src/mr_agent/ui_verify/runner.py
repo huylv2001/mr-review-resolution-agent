@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import shutil
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -21,6 +22,7 @@ from mr_agent.agents.runner import AgentRunner
 from mr_agent.models import Evidence, State, WorkItem
 from mr_agent.store import Store
 from mr_agent.ui_verify.agent import UiTarget, verify_screens
+from mr_agent.ui_verify import build as _build
 from mr_agent.ui_verify.build import find_artifact, make_build_copy, remove_build_copy, run_build
 from mr_agent.ui_verify.device import Device, IosSimulator
 from mr_agent.ui_verify.paths import evidence_dir
@@ -29,6 +31,8 @@ _HEX40 = re.compile(r"^[0-9a-f]{40}$")
 _WAITING = {State.AWAITING_APPROVAL, State.APPROVED}
 _SETTLED = ("ok", "not_reached")
 SUMMARY_CHARS = 300
+_TOOLS = ("maestro", "xcrun")
+_MARGIN_S = 600  # slack on top of build + session time before a `running` row counts as stale (a recycled pid)
 
 
 def _pid_alive(pid: int) -> bool:
@@ -85,6 +89,25 @@ def pending_items(store: Store, home: Path, project_id: int, mr_iid: int,
     return [] if tip is None else _targets(store, wt, project_id, mr_iid, tip, item_ids)
 
 
+def _gate(store: Store, cfg: Config, uv: UiVerifyConfig) -> str | None:
+    """Why a verification may not start (or go on) right now; None when it may."""
+    if not uv.enabled:
+        return "disabled: ui_verify is not enabled for this project"
+    if store.get_flag("paused"):
+        return "paused: the agent is paused"
+    if store.cost_today() + uv.max_usd > cfg.limits.usd_per_day:
+        return "budget: the daily limit cannot cover another verification"
+    return None
+
+
+def _sweep_copies(clone: Path, root: Path) -> None:
+    """Remove every build copy of the project (a crashed run may have left one for any tip)."""
+    if root.is_dir():
+        for child in list(root.iterdir()):
+            remove_build_copy(clone, child)
+    shutil.rmtree(root, ignore_errors=True) if root.is_dir() and not any(root.iterdir()) else None
+
+
 def _record(store: Store, item: WorkItem, tip: str, platform: str, status: str, summary: str, now: float) -> None:
     eid = store.evidence_start(item.id, tip, platform, os.getpid(), now)
     store.evidence_finish(eid, status, "", summary[:SUMMARY_CHARS], [])
@@ -99,6 +122,7 @@ async def verify_mr(
     item_ids: list[int] | None = None, now: Callable[[], float] = time.time,
     make_device: Callable[[int, UiVerifyConfig], Device] = _default_device,
     build: Callable[..., tuple[bool, str]] = run_build, alive: Callable[[int], bool] = _pid_alive,
+    which: Callable[[str], str | None] = shutil.which,
 ) -> list[Evidence]:
     """Verify the UI items of the MR. Returns one evidence row per verified item (or the live `running` rows when
     another verification is already going; `[]` when there is nothing to do)."""
@@ -115,27 +139,22 @@ async def verify_mr(
     if not targets:
         return []
 
-    gate = None
-    if not uv.enabled:
-        gate = "disabled: ui_verify is not enabled for this project"
-    elif store.get_flag("paused"):
-        gate = "paused: the agent is paused"
-    elif store.cost_today() + uv.max_usd > cfg.limits.usd_per_day:
-        gate = "budget: the daily limit cannot cover another verification"
+    gate = _gate(store, cfg, uv)
     if gate:
         for t in targets:
             _record(store, t, tip, uv.platform, "unavailable", gate, now())
         store.audit("ui_verify_done", {"project": project_id, "mr": mr_iid, "tip": tip, "unavailable": gate})
         return [_latest(store, t) for t in targets]
 
-    store.evidence_reap(alive)
-    if (running := store.evidence_running()):
-        return running
-
-    rows = {t.id: store.evidence_start(t.id, tip, uv.platform, os.getpid(), now()) for t in targets}
+    ids = store.evidence_claim([t.id for t in targets], tip, uv.platform, os.getpid(), now(), alive,
+                               max_age_s=uv.build_timeout_s + uv.timeout_s + _MARGIN_S)
+    if ids is None:  # another verification is live: the claim is atomic, so two starters cannot both win
+        return store.evidence_running()
+    rows = dict(zip((t.id for t in targets), ids))
     store.audit("ui_verify_started", {"project": project_id, "mr": mr_iid, "tip": tip, "items": [t.id for t in targets]})
 
     results: dict[int, tuple[str, str, list[str], str]] = {}  # item id -> (status, summary, steps, dir)
+    dirs: dict[int, str] = {}  # evidence directories created so far (kept in the row even if the run fails)
     spent = 0.0
     clone = Path(project.local_path)
     copy = home / "ui-build" / str(project_id) / tip
@@ -148,11 +167,15 @@ async def verify_mr(
     async def session(dev: Device) -> None:
         nonlocal spent
         for t in targets:
+            if store.get_flag("paused"):  # `mr-agent pause` also stops a verification between items
+                results[t.id] = ("unavailable", "paused: the agent is paused", [], "")
+                continue
             remaining = uv.max_usd - spent
             if remaining <= 1e-6:
                 results[t.id] = ("not_reached", "the verification budget was used up before this item", [], "")
                 continue
             d = evidence_dir(home, t.id, tip)
+            dirs[t.id] = str(d)
             count = [0]
 
             def shot(d=d, count=count) -> None:
@@ -165,7 +188,6 @@ async def verify_mr(
                               report.diff if report else "")
             visits, cost = await verify_screens(agent_runner, dev, uv.app_id, [target], cfg, uv, remaining, shot, steps)
             spent += cost
-            store.add_cost(cost)
             visit = visits[0] if visits else None
             if visit is None:
                 results[t.id] = ("not_reached", "the agent returned no result", steps, str(d))
@@ -177,8 +199,9 @@ async def verify_mr(
                 text = f"{text} ({visit.notes})"
             results[t.id] = ("ok" if visit.reached else "not_reached", text[:SUMMARY_CHARS] or "no description", steps, str(d))
 
-    try:
-        await asyncio.to_thread(remove_build_copy, clone, copy)  # a leftover of a crashed run
+    async def pipeline() -> None:
+        nonlocal device
+        await asyncio.to_thread(_sweep_copies, clone, copy.parent)  # leftovers of crashed runs, for any tip
         await asyncio.to_thread(make_build_copy, clone, tip, copy)
         build_dir = home / "ui-build-cache" / str(project_id)
         build_dir.mkdir(parents=True, exist_ok=True)
@@ -189,28 +212,47 @@ async def verify_mr(
             fail_rest("error", f"the build produced no artifact at {uv.app_path}")
         else:
             device = make_device(project_id, uv)
+            prepared = True
             try:
                 await asyncio.to_thread(device.prepare, artifact, uv.app_id)
             except Exception as e:
                 fail_rest("error", f"device: {e}")
-            else:
+                prepared = False
+            if prepared and (why := _gate(store, cfg, uv)):  # pause / the daily limit may have changed in the build
+                fail_rest("unavailable", why)
+                prepared = False
+            if prepared:
+                # Reserve the whole budget first: a run that is killed (SIGKILL, crash, reboot) never gets to charge
+                # anything, so it is already charged `max_usd`. A normal end refunds what was not used.
+                store.add_cost(uv.max_usd)
                 try:
                     await asyncio.wait_for(session(device), uv.timeout_s)
                 except TimeoutError:
                     fail_rest("error", f"timed out after {uv.timeout_s}s")
-                    store.add_cost(max(0.0, uv.max_usd - spent))
+                    store.add_cost(max(0.0, spent - uv.max_usd))
                 except Exception as e:  # the agent or the screenshot failed: its real cost is unknown
                     fail_rest("error", f"agent error: {type(e).__name__}: {e}")
-                    store.add_cost(max(0.0, uv.max_usd - spent))
+                    store.add_cost(max(0.0, spent - uv.max_usd))
+                else:
+                    store.add_cost(spent - uv.max_usd)
+
+    try:
+        if (missing := [t for t in _TOOLS if which(t) is None]):
+            fail_rest("unavailable", f"missing tool: {', '.join(missing)} is not on PATH")
+        else:
+            await pipeline()
     except Exception as e:
         fail_rest("error", f"{type(e).__name__}: {e}")
+    except BaseException:  # Ctrl-C / SIGTERM: do not leave a build running behind us
+        _build.kill_all()
+        raise
     finally:
         if device is not None:
             await asyncio.to_thread(device.close)
         await asyncio.to_thread(remove_build_copy, clone, copy)
         for t in targets:
             status, summary, steps, d = results.get(t.id, ("error", "interrupted", [], ""))
-            store.evidence_finish(rows[t.id], status, d, summary, steps)
+            store.evidence_finish(rows[t.id], status, d or dirs.get(t.id, ""), summary, steps)
         store.audit("ui_verify_done", {"project": project_id, "mr": mr_iid, "tip": tip,
                                        "statuses": {str(t.id): results.get(t.id, ("error",))[0] for t in targets}})
     return [_latest(store, t) for t in targets]

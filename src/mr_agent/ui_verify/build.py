@@ -12,6 +12,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 
 from mr_agent import worktree as wtm
@@ -19,6 +20,19 @@ from mr_agent.validation import SANDBOX_EXEC, _check_sandbox, sandbox_profile, v
 
 _SHA = re.compile(r"^[0-9a-f]{40}$")
 TAIL_CHARS = 2000
+_RUNNING: set[subprocess.Popen] = set()  # builds started by this process, so an interrupt can kill them
+_LOCK = threading.Lock()
+
+
+def kill_all() -> None:
+    """Kill the process group of every build this process started (used on Ctrl-C / SIGTERM)."""
+    with _LOCK:
+        procs = list(_RUNNING)
+    for proc in procs:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
 
 
 def make_build_copy(clone: Path, sha: str, dest: Path) -> Path:
@@ -58,6 +72,8 @@ def run_build(copy: Path, cmd: str, build_dir: Path, sha: str, device: str, time
     with tempfile.TemporaryFile() as out:
         proc = subprocess.Popen([SANDBOX_EXEC, "-p", profile, "/bin/sh", "-c", cmd], cwd=copy, env=env,
                                 stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+        with _LOCK:
+            _RUNNING.add(proc)
         try:
             proc.wait(timeout=timeout_s)
         except subprocess.TimeoutExpired:
@@ -67,6 +83,9 @@ def run_build(copy: Path, cmd: str, build_dir: Path, sha: str, device: str, time
                 pass
             proc.wait()
             return False, f"timed out after {timeout_s}s"
+        finally:
+            with _LOCK:
+                _RUNNING.discard(proc)
         size = out.seek(0, os.SEEK_END)
         out.seek(max(0, size - 4 * TAIL_CHARS))
         tail = out.read().decode("utf-8", "replace")[-TAIL_CHARS:]

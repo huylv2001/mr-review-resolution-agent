@@ -710,3 +710,24 @@ def test_a_failing_spawner_does_not_stop_the_pass(orch, monkeypatch):
     orch.run_once()
     assert orch.item("d1").state == State.AWAITING_APPROVAL
     assert any(e["kind"] == "error" and "cannot spawn" in e["error"] for e in orch.store.audit_log())
+
+
+def test_a_failing_evidence_purge_does_not_abort_the_pass(orch, monkeypatch):
+    from mr_agent.ui_verify import retention
+
+    orch.run_once()  # d1 reaches AWAITING_APPROVAL
+    item = orch.item("d1")
+    eid = orch.store.evidence_start(item.id, "a" * 40, "ios", 1, 1.0)  # purge only runs when evidence exists
+    orch.store.evidence_finish(eid, "ok", "", "s", [])
+    calls = []
+
+    def boom(*a, **k):
+        calls.append(1)
+        raise RuntimeError("disk on fire")
+
+    monkeypatch.setattr(retention, "purge_expired", boom)
+    orch.gl.add_note("d1", orch.gl._users[2], "Please also keep it short.")
+    orch.run_once()
+    assert calls, "the purge must have been attempted"
+    assert orch.item("d1").state == State.AWAITING_APPROVAL and orch.item("d1").id != item.id  # the pass went on
+    assert any(e["kind"] == "error" and "evidence purge" in e["error"] for e in orch.store.audit_log())
