@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-import json
 import os
+import tomllib
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+
+import tomli_w
 
 
 @dataclass
@@ -53,24 +55,26 @@ class Config:
 
 
 def home() -> Path:
-    p = Path(os.environ.get("MR_AGENT_HOME") or Path.home() / ".mr-agent")
+    p = Path(os.environ.get("MR_AGENT_HOME") or Path.home() / ".config" / "mr-agent")
     p.mkdir(parents=True, exist_ok=True)
     return p
 
 
 def _path() -> Path:
-    return home() / "config.json"
+    return home() / "config.toml"
 
 
 def save(cfg: Config) -> None:
-    _path().write_text(json.dumps(asdict(cfg), indent=2))
+    d = asdict(cfg)
+    d["projects"] = {str(k): {kk: vv for kk, vv in v.items() if vv is not None} for k, v in d["projects"].items()}
+    _path().write_text(tomli_w.dumps(d))
 
 
 def load() -> Config | None:
     p = _path()
     if not p.exists():
         return None
-    d = json.loads(p.read_text())
+    d = tomllib.loads(p.read_text())
     d["projects"] = {int(k): ProjectConfig(**v) for k, v in d.get("projects", {}).items()}
     d["policy"] = PolicyConfig(**d.get("policy", {}))
     d["limits"] = Limits(**d.get("limits", {}))

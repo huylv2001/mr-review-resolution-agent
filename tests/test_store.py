@@ -59,3 +59,49 @@ def test_list_filters_by_state(store):
     assert store.list({State.NEW}) == []
     assert len(store.list({State.TRIAGED})) == 1
     assert len(store.list()) == 1
+
+
+def test_transition_is_atomic(store, monkeypatch):
+    item = new_item(store)
+
+    def boom(*a, **k):
+        raise RuntimeError("audit failed")
+
+    monkeypatch.setattr(store, "_audit_sql", boom)
+    with pytest.raises(RuntimeError):
+        store.transition(item, State.TRIAGED, "r")
+    assert item.state == State.NEW
+    assert store.get(item.id).state == State.NEW
+    assert store.audit_log() == []
+
+
+def test_audit_is_append_only(store):
+    import sqlite3
+    store.audit("x", {})
+    with pytest.raises(sqlite3.DatabaseError):
+        store.conn.execute("UPDATE audit SET kind='y'")
+    with pytest.raises(sqlite3.DatabaseError):
+        store.conn.execute("DELETE FROM audit")
+
+
+def test_upsert_idempotent_vs_new_round(store):
+    a = new_item(store)
+    assert store.upsert_item(1, 2, "d1", 10, "abc").id == a.id
+    b = store.upsert_item(1, 2, "d1", 11, "def")
+    assert b.id != a.id and b.state == State.NEW and b.base_sha == "def"
+    assert store.find(1, 2, "d1").id == b.id
+
+
+def test_terminal_state_has_no_exits(store):
+    item = store.transition(new_item(store), State.SKIPPED, "r")
+    for s in State:
+        with pytest.raises(InvalidTransition):
+            store.transition(item, s, "r")
+
+
+def test_count_events_respects_since(store):
+    store.audit("push", {})
+    store.conn.execute("DROP TRIGGER audit_no_update")
+    store.conn.execute("UPDATE audit SET ts = ts - 7200")
+    assert store.count_events("push", 3600) == 0
+    assert store.count_events("push", 10800) == 1

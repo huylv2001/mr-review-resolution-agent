@@ -27,6 +27,10 @@ CREATE TABLE IF NOT EXISTS items (
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL
 );
+CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit
+BEGIN SELECT RAISE(ABORT, 'audit is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit
+BEGIN SELECT RAISE(ABORT, 'audit is append-only'); END;
 CREATE TABLE IF NOT EXISTS flags (name TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS cost (day TEXT PRIMARY KEY, usd REAL NOT NULL);
 """
@@ -95,28 +99,35 @@ class Store:
         items = [self._item(r) for r in self.conn.execute("SELECT * FROM items ORDER BY id")]
         return [i for i in items if states is None or i.state in states]
 
-    def save(self, item: WorkItem) -> None:
+    def _save_sql(self, item: WorkItem, state: State):
         self.conn.execute(
             "UPDATE items SET last_note_id=?, state=?, plan=?, report=?, decision=?, attempts=?, commit_sha=?,"
             " diff_hash=?, reply_hash=?, reply_text=?, guidance=?, base_sha=?, category=? WHERE id=?",
-            (item.last_note_id, item.state.value, _dump(item.plan), _dump(item.report), _dump(item.decision),
+            (item.last_note_id, state.value, _dump(item.plan), _dump(item.report), _dump(item.decision),
              item.attempts, item.commit_sha, item.diff_hash, item.reply_hash, item.reply_text, item.guidance,
              item.base_sha, item.category.value if item.category else None, item.id))
-        self.conn.commit()
+
+    def save(self, item: WorkItem) -> None:
+        with self.conn:
+            self._save_sql(item, item.state)
 
     def transition(self, item: WorkItem, to: State, reason: str) -> WorkItem:
         if to not in ALLOWED[item.state]:
             raise InvalidTransition(f"{item.state} -> {to}")
         frm = item.state
+        with self.conn:  # one transaction: state change and audit row commit together or not at all
+            self._save_sql(item, to)
+            self._audit_sql("transition", {"item": item.id, "from": frm.value, "to": to.value, "reason": reason})
         item.state = to
-        self.save(item)
-        self.audit("transition", {"item": item.id, "from": frm.value, "to": to.value, "reason": reason})
         return item
 
-    def audit(self, kind: str, payload: dict) -> None:
+    def _audit_sql(self, kind: str, payload: dict) -> None:
         self.conn.execute("INSERT INTO audit (ts, kind, payload) VALUES (?,?,?)",
                           (time.time(), kind, json.dumps(payload)))
-        self.conn.commit()
+
+    def audit(self, kind: str, payload: dict) -> None:
+        with self.conn:
+            self._audit_sql(kind, payload)
 
     def audit_log(self) -> list[dict]:
         return [{"ts": r["ts"], "kind": r["kind"], **json.loads(r["payload"])}
