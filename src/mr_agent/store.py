@@ -1,0 +1,146 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from dataclasses import asdict
+from datetime import date
+from pathlib import Path
+
+from .models import ALLOWED, Category, Decision, Plan, State, ValidationReport, WorkItem
+
+
+class InvalidTransition(Exception):
+    pass
+
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL, mr_iid INTEGER NOT NULL, discussion_id TEXT NOT NULL,
+  last_note_id INTEGER NOT NULL, state TEXT NOT NULL,
+  plan TEXT, report TEXT, decision TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  commit_sha TEXT, diff_hash TEXT, reply_hash TEXT, reply_text TEXT, guidance TEXT,
+  base_sha TEXT NOT NULL DEFAULT '', category TEXT
+);
+CREATE TABLE IF NOT EXISTS audit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS flags (name TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS cost (day TEXT PRIMARY KEY, usd REAL NOT NULL);
+"""
+
+
+def _dump(obj) -> str | None:
+    return None if obj is None else json.dumps(asdict(obj))
+
+
+def _plan(s: str | None) -> Plan | None:
+    if s is None:
+        return None
+    d = json.loads(s)
+    d["category"] = Category(d["category"])
+    return Plan(**d)
+
+
+def _load(cls, s: str | None):
+    return None if s is None else cls(**json.loads(s))
+
+
+class Store:
+    def __init__(self, path: Path):
+        self.conn = sqlite3.connect(path)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.executescript(_SCHEMA)
+        self.conn.commit()
+
+    def _item(self, r: sqlite3.Row) -> WorkItem:
+        return WorkItem(
+            id=r["id"], project_id=r["project_id"], mr_iid=r["mr_iid"], discussion_id=r["discussion_id"],
+            last_note_id=r["last_note_id"], state=State(r["state"]),
+            plan=_plan(r["plan"]), report=_load(ValidationReport, r["report"]),
+            decision=_load(Decision, r["decision"]), attempts=r["attempts"],
+            commit_sha=r["commit_sha"], diff_hash=r["diff_hash"], reply_hash=r["reply_hash"],
+            reply_text=r["reply_text"], guidance=r["guidance"], base_sha=r["base_sha"],
+            category=Category(r["category"]) if r["category"] else None,
+        )
+
+    def upsert_item(self, project_id: int, mr_iid: int, discussion_id: str,
+                    last_note_id: int, base_sha: str = "") -> WorkItem:
+        """Return the latest item for the thread if it covers last_note_id, else start a new round."""
+        cur = self.find(project_id, mr_iid, discussion_id)
+        if cur is not None and cur.last_note_id >= last_note_id:
+            return cur
+        c = self.conn.execute(
+            "INSERT INTO items (project_id, mr_iid, discussion_id, last_note_id, state, base_sha)"
+            " VALUES (?,?,?,?,?,?)",
+            (project_id, mr_iid, discussion_id, last_note_id, State.NEW.value, base_sha))
+        self.conn.commit()
+        return self.get(c.lastrowid)
+
+    def get(self, id: int) -> WorkItem:
+        r = self.conn.execute("SELECT * FROM items WHERE id=?", (id,)).fetchone()
+        if r is None:
+            raise KeyError(id)
+        return self._item(r)
+
+    def find(self, project_id: int, mr_iid: int, discussion_id: str) -> WorkItem | None:
+        r = self.conn.execute(
+            "SELECT * FROM items WHERE project_id=? AND mr_iid=? AND discussion_id=? ORDER BY id DESC LIMIT 1",
+            (project_id, mr_iid, discussion_id)).fetchone()
+        return self._item(r) if r else None
+
+    def list(self, states: set[State] | None = None) -> list[WorkItem]:
+        items = [self._item(r) for r in self.conn.execute("SELECT * FROM items ORDER BY id")]
+        return [i for i in items if states is None or i.state in states]
+
+    def save(self, item: WorkItem) -> None:
+        self.conn.execute(
+            "UPDATE items SET last_note_id=?, state=?, plan=?, report=?, decision=?, attempts=?, commit_sha=?,"
+            " diff_hash=?, reply_hash=?, reply_text=?, guidance=?, base_sha=?, category=? WHERE id=?",
+            (item.last_note_id, item.state.value, _dump(item.plan), _dump(item.report), _dump(item.decision),
+             item.attempts, item.commit_sha, item.diff_hash, item.reply_hash, item.reply_text, item.guidance,
+             item.base_sha, item.category.value if item.category else None, item.id))
+        self.conn.commit()
+
+    def transition(self, item: WorkItem, to: State, reason: str) -> WorkItem:
+        if to not in ALLOWED[item.state]:
+            raise InvalidTransition(f"{item.state} -> {to}")
+        frm = item.state
+        item.state = to
+        self.save(item)
+        self.audit("transition", {"item": item.id, "from": frm.value, "to": to.value, "reason": reason})
+        return item
+
+    def audit(self, kind: str, payload: dict) -> None:
+        self.conn.execute("INSERT INTO audit (ts, kind, payload) VALUES (?,?,?)",
+                          (time.time(), kind, json.dumps(payload)))
+        self.conn.commit()
+
+    def audit_log(self) -> list[dict]:
+        return [{"ts": r["ts"], "kind": r["kind"], **json.loads(r["payload"])}
+                for r in self.conn.execute("SELECT * FROM audit ORDER BY id")]
+
+    def count_events(self, kind: str, since_s: int) -> int:
+        return self.conn.execute("SELECT COUNT(*) FROM audit WHERE kind=? AND ts>=?",
+                                 (kind, time.time() - since_s)).fetchone()[0]
+
+    def add_cost(self, usd: float) -> None:
+        self.conn.execute("INSERT INTO cost (day, usd) VALUES (?,?)"
+                          " ON CONFLICT(day) DO UPDATE SET usd = usd + excluded.usd",
+                          (date.today().isoformat(), usd))
+        self.conn.commit()
+
+    def cost_today(self) -> float:
+        r = self.conn.execute("SELECT usd FROM cost WHERE day=?", (date.today().isoformat(),)).fetchone()
+        return r["usd"] if r else 0.0
+
+    def get_flag(self, name: str) -> str | None:
+        r = self.conn.execute("SELECT value FROM flags WHERE name=?", (name,)).fetchone()
+        return r["value"] if r else None
+
+    def set_flag(self, name: str, value: str) -> None:
+        self.conn.execute("INSERT INTO flags (name, value) VALUES (?,?)"
+                          " ON CONFLICT(name) DO UPDATE SET value=excluded.value", (name, value))
+        self.conn.commit()

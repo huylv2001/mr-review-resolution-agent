@@ -1,0 +1,144 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Literal
+
+
+class State(StrEnum):
+    NEW = "NEW"
+    TRIAGED = "TRIAGED"
+    PLANNED = "PLANNED"
+    IMPLEMENTING = "IMPLEMENTING"
+    VALIDATING = "VALIDATING"
+    AWAITING_APPROVAL = "AWAITING_APPROVAL"
+    APPROVED = "APPROVED"
+    AWAITING_CI = "AWAITING_CI"
+    DELIVERED = "DELIVERED"
+    DONE = "DONE"
+    ESCALATED = "ESCALATED"
+    REJECTED = "REJECTED"
+    SKIPPED = "SKIPPED"
+    FAILED = "FAILED"
+
+
+_S = State
+TERMINAL = {_S.DONE, _S.REJECTED, _S.SKIPPED, _S.FAILED}
+_FORWARD: dict[State, set[State]] = {
+    _S.NEW: {_S.TRIAGED},
+    _S.TRIAGED: {_S.PLANNED},
+    _S.PLANNED: {_S.IMPLEMENTING},
+    _S.IMPLEMENTING: {_S.VALIDATING},
+    _S.VALIDATING: {_S.AWAITING_APPROVAL, _S.IMPLEMENTING, _S.APPROVED},  # retry / auto_deliver
+    _S.AWAITING_APPROVAL: {_S.APPROVED, _S.REJECTED},
+    _S.APPROVED: {_S.DELIVERED},
+    _S.DELIVERED: {_S.AWAITING_CI, _S.DONE},
+    _S.AWAITING_CI: {_S.DONE, _S.IMPLEMENTING},
+    _S.ESCALATED: set(),
+}
+_ANY_NON_TERMINAL = {_S.ESCALATED, _S.SKIPPED, _S.FAILED, _S.TRIAGED}
+ALLOWED: dict[State, set[State]] = {
+    s: (set() if s in TERMINAL else (_FORWARD.get(s, set()) | (_ANY_NON_TERMINAL - {s})))
+    for s in State
+}
+
+
+class Category(StrEnum):
+    rename_typo = "rename_typo"
+    null_check = "null_check"
+    add_test = "add_test"
+    small_refactor = "small_refactor"
+    answer_question = "answer_question"
+    other = "other"
+
+
+@dataclass(frozen=True)
+class User:
+    id: int
+    username: str
+    bot: bool = False
+
+
+@dataclass
+class Note:
+    id: int
+    author: User
+    body: str
+    created_at: str
+    system: bool = False
+
+
+@dataclass
+class Discussion:
+    id: str
+    resolvable: bool
+    resolved: bool
+    notes: list[Note]
+    path: str | None
+    line: int | None
+
+
+@dataclass
+class MergeRequest:
+    project_id: int
+    iid: int
+    title: str
+    source_branch: str
+    target_branch: str
+    state: str
+    author_id: int
+    sha: str
+    web_url: str
+
+
+@dataclass
+class Plan:
+    kind: Literal["code_change", "question", "optional_suggestion", "unclear"]
+    category: Category
+    ui_signal: bool
+    summary: str
+    steps: list[str]
+    files: list[str]
+    draft_reply: str
+
+
+@dataclass
+class ValidationReport:
+    build_ok: bool
+    tests_ok: bool
+    flaky: bool
+    lint_only: bool
+    reviewer_verdict: Literal["resolves", "does_not_resolve", "unsure"]
+    reviewer_notes: str
+    diff: str
+    lines_changed: int
+    files_changed: list[str]
+    violations: list[str]
+
+
+@dataclass
+class Decision:
+    action: Literal["auto_deliver", "require_approval", "escalate", "retry"]
+    reasons: list[str]
+    ui_change: bool
+
+
+@dataclass
+class WorkItem:
+    id: int
+    project_id: int
+    mr_iid: int
+    discussion_id: str
+    last_note_id: int
+    state: State
+    plan: Plan | None = None
+    report: ValidationReport | None = None
+    decision: Decision | None = None
+    attempts: int = 0
+    commit_sha: str | None = None
+    diff_hash: str | None = None
+    reply_hash: str | None = None
+    reply_text: str | None = None
+    guidance: str | None = None
+    base_sha: str = ""
+    category: Category | None = None
