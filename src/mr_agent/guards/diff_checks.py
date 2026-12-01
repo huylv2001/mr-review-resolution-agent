@@ -1,11 +1,20 @@
 """Pure-function guardrail checks on diffs and replies (spec §5.13 items 1, 5, 6) and UI detection."""
+import posixpath
 import re
 
 from mr_agent.models import Plan
 
 SIGNATURE = "\n\n— 🤖 drafted by mr-agent"
 MAX_REPLY_CHARS = 1500
-SKIP_MARKERS = ["@skip", "@Ignore", "xit(", "it.skip", "@pytest.mark.skip", "XCTSkip", "@Disabled"]
+SKIP_MARKERS = {
+    "@skip": r"(?<![\w.])@skip\b",
+    "@Ignore": r"(?<![\w.])@Ignore\b",
+    "xit(": r"(?<![\w.])xit\(",
+    "it.skip": r"(?<![\w.])it\.skip\b",
+    "@pytest.mark.skip": r"(?<![\w.])@pytest\.mark\.skip",
+    "XCTSkip": r"(?<!\w)XCTSkip",
+    "@Disabled": r"(?<![\w.])@Disabled\b",
+}
 
 _MENTION = re.compile(r"(?<!\w)@[\w.-]+")
 _PROMISE = re.compile(r"\b(?:tomorrow|next week|deadline)\b", re.IGNORECASE)
@@ -47,9 +56,14 @@ def is_ui_change(files: list[str], plan: Plan, globs: list[str]) -> bool:
     return plan.ui_signal or any(matches_any(f, globs) for f in files)
 
 
+def _norm(path: str) -> str:
+    return posixpath.normpath(path.removeprefix("./"))
+
+
 def scope_violations(changed: list[str], plan_files: list[str]) -> list[str]:
-    return [f"{f}: changed file is not in the plan" for f in changed
-            if not matches_any(f, plan_files)]
+    """plan_files are literal repo-relative paths; globs are deliberately not honored."""
+    allowed = {_norm(f) for f in plan_files}
+    return [f"{f}: changed file is not in the plan" for f in changed if _norm(f) not in allowed]
 
 
 def _parse_diff(diff: str) -> list[dict]:
@@ -59,13 +73,15 @@ def _parse_diff(diff: str) -> list[dict]:
     for line in diff.splitlines():
         if line.startswith("diff --git "):
             m = re.match(r"diff --git a/(.*) b/(.*)$", line)
-            cur = {"path": m.group(2) if m else line[11:], "deleted": False,
+            cur = {"path": m.group(2) if m else line[11:], "old_path": None, "deleted": False,
                    "added": [], "removed": [], "in_hunk": False}
             files.append(cur)
         elif cur is None:
             continue
         elif line.startswith("deleted file mode"):
             cur["deleted"] = True
+        elif line.startswith("rename from "):
+            cur["old_path"] = line[len("rename from "):]
         elif line.startswith("rename to "):
             cur["path"] = line[len("rename to "):]
         elif line.startswith("@@"):
@@ -84,12 +100,15 @@ def test_weakening(diff: str) -> list[str]:
     violations = []
     for f in _parse_diff(diff):
         path = f["path"]
-        is_test = bool(_TEST_PATH.search(path))
-        if is_test and f["deleted"]:
+        old = f["old_path"]
+        is_test = bool(_TEST_PATH.search(path)) or bool(old and _TEST_PATH.search(old))
+        if f["deleted"] and is_test:
             violations.append(f"{path}: test file deleted")
             continue
-        for marker in SKIP_MARKERS:
-            if any(marker in line for line in f["added"]):
+        if old and _TEST_PATH.search(old) and not _TEST_PATH.search(path):
+            violations.append(f"{old}: test file removed (renamed to non-test path {path})")
+        for marker, pattern in SKIP_MARKERS.items():
+            if any(re.search(pattern, line) for line in f["added"]):
                 violations.append(f"{path}: added skip marker {marker!r}")
         if is_test:
             removed = sum(bool(_ASSERT.search(l)) for l in f["removed"])

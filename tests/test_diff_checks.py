@@ -21,7 +21,7 @@ def diff_for(path, added=(), removed=()):
 
 
 def test_scope_flags_unplanned_file():
-    out = scope_violations(["a.py", "b.py", "src/x/c.py"], ["a.py", "src/x/*.py"])
+    out = scope_violations(["a.py", "b.py", "src/x/c.py"], ["./a.py", "src/x/c.py"])
     assert out == ["b.py: changed file is not in the plan"]
 
 
@@ -93,3 +93,31 @@ def test_matches_any_semantics():
     assert matches_any("app/res/layout/a/b.xml", ["**/res/layout/**/*.xml"])
     assert matches_any("app/res/layout/b.xml", ["**/res/layout/**/*.xml"])
     assert matches_any(".gitlab-ci.yml", ["**/.gitlab-ci.yml"])
+
+
+def test_scope_glob_in_plan_does_not_whitelist():
+    assert scope_violations(["a.py"], ["**"]) == ["a.py: changed file is not in the plan"]
+
+
+def test_exit_calls_are_not_skip_markers():
+    for line in ["sys.exit(1)", "process.exit(1)", "System.exit(0)", "exit(2)", "edit.skip()"]:
+        assert weakening(diff_for("src/cli.py", added=[line])) == []
+    assert weakening(diff_for("web/app.spec.js", added=["xit('x', () => {})"]))
+
+
+def _rename(old, new, removed, added):
+    return (f"diff --git a/{old} b/{new}\nsimilarity index 80%\nrename from {old}\n"
+            f"rename to {new}\n--- a/{old}\n+++ b/{new}\n@@ -1 +1 @@\n"
+            + "".join(f"-{l}\n" for l in removed) + "".join(f"+{l}\n" for l in added))
+
+
+def test_rename_test_to_non_test_flagged():
+    out = weakening(_rename("tests/test_a.py", "src/a.py", ["assert x"], ["assert x"]))
+    assert any("tests/test_a.py" in v for v in out)
+
+
+def test_rename_assert_removal_checked_via_old_path():
+    out = weakening(_rename("tests/test_a.py", "src/a.py", ["assert x"], []))
+    assert any("assertions removed" in v for v in out)
+    out = weakening(_rename("src/a.py", "tests/test_a.py", ["assert x"], []))
+    assert any("assertions removed" in v for v in out)
