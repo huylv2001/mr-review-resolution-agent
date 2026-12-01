@@ -1,9 +1,19 @@
 """Tool guard for Claude subagents that have a shell (spec §5.13 item 2).
 
-This is a best-effort policy layer, not a security boundary. It is fail closed (anything it cannot
-parse or prove to stay inside the worktree is denied) and prefers simple strict rules, but it cannot
-see inside scripts the agent writes and runs. The hard controls are the OS-level sandbox (Task 9:
-network off, filesystem limits) and the pre-push secret scan (Task 10).
+Policy (controller ruling R11): Bash is governed by an ALLOWLIST of programs, not a denylist. Parsing
+shell command lines to spot every dangerous program (wrappers, interpreters, case tricks, option
+clusters) does not converge, so a segment's program must exactly match (case-sensitively) one of
+ALLOWED_PROGRAMS, with per-program argument rules in `_check_program`. Everything else is denied,
+including every shell, wrapper (env/nohup/time/command/...), interpreter and text tool (grep/sed/awk/
+find/xargs); the agent has the Read/Grep/Glob tools for searching. The splitting, fail-closed parsing,
+`$`/brace/glob/paren/`.git`/redirect/path rules and the env-prefix allowlist still apply on top.
+
+To extend: add the program name to ALLOWED_PROGRAMS and, if its arguments can run code or reach outside
+the worktree, add a branch in `_check_program`. Keep rules strict and simple.
+
+This remains a best-effort policy layer, not a security boundary: the allowed build/test tools run
+code from the worktree. The hard controls are the OS-level sandbox (Task 9: network off, filesystem
+limits) and the pre-push secret scan (Task 10).
 """
 import glob
 import logging
@@ -21,43 +31,27 @@ log = logging.getLogger(__name__)
 _READ_TOOLS = {"Read", "Glob", "Grep"}
 _PATH_KEYS = ("file_path", "path", "notebook_path")
 _WRITE_TOOLS = {"Edit", "Write", "MultiEdit"}
-DENY_PROGRAMS = {
-    "curl", "wget", "ssh", "scp", "sftp", "rsync", "nc", "ncat", "netcat", "socat", "telnet", "ftp",
-    "tftp", "security", "osascript", "gh", "glab", "sudo", "doas", "su", "eval", "function",
-    "pushd", "popd", "trap", "coproc", "noglob", "nocorrect", "stdbuf", "caffeinate", "arch", "xcrun",
-    "script", "watch", "unbuffer", "parallel", "flock", "xargs", "expect", "sqlite3", "vi", "vim",
-    "nvim", "ex", "emacs", "open", "nscurl", "openssl", "nslookup", "dig", "host", "ping",
-    "traceroute", "export", "declare", "typeset", "set", "unset", "alias", "source", ".",
-    "npx", "bunx", "uvx", "pipx",
-}
-_AWK = {"awk", "gawk", "mawk", "nawk"}
-_INTERP_BAD_ARGS = {
-    "-c", "-e", "-E", "--eval", "-p", "--print", "-r", "--require", "--import",
-    "--experimental-loader", "--loader",
+ALLOWED_PROGRAMS = {
+    "ls", "cat", "head", "tail", "wc", "diff", "echo", "printf", "pwd", "true", "mkdir", "touch", "cp", "mv",
+    "rm", "git", "pytest", "make", "./gradlew", "gradle", "./mvnw", "mvn", "npm", "yarn", "pnpm", "go",
+    "cargo", "swift", "xcodebuild", "python", "python3", "cd",
 }
 ENV_ALLOWED = {"CI", "NODE_ENV", "TZ", "LANG", "LC_ALL", "RUST_BACKTRACE", "FORCE_COLOR", "NO_COLOR", "DEBUG"}
 GIT_ALLOWED = {
     "status", "diff", "log", "show", "add", "commit", "rm", "mv", "restore", "stash", "grep",
     "ls-files", "rev-parse", "blame",
 }
-_SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh"}
-# interpreter -> short option letters that take inline code
-_INLINE_CODE = {"python": "c", "node": "ep", "nodejs": "ep", "ruby": "e", "perl": "eE", "php": "r", "lua": "e"}
-_INTERPRETER = re.compile(r"^(python[\d.]*|pypy[\d.]*|node|nodejs|ruby|perl|php|lua)$")
-# Wrappers: name -> options that consume a value. They are stripped to find the real program.
-_WRAPPERS = {
-    "env": {"-u", "--unset"}, "command": set(), "nohup": set(), "nice": {"-n"}, "exec": {"-a"},
-    "builtin": set(), "time": set(), "setsid": set(), "timeout": {"-s", "-k", "--signal", "--kill-after"},
+_JS_RUNNERS = {"npm", "yarn", "pnpm"}
+_SUBCOMMANDS = {"go": {"test", "build", "vet"}, "cargo": {"test", "build", "check"}, "swift": {"test", "build"}}
+# build tools: option prefixes that load scripts/settings/makefiles from elsewhere
+_BUILD_BAD = {
+    "gradle": ("--init-script", "-I"), "./gradlew": ("--init-script", "-I"),
+    "mvn": ("--settings", "-s"), "./mvnw": ("--settings", "-s"),
+    "make": ("--file", "--makefile", "--directory", "--eval", "-f", "-C", "-E"),
 }
-_KEYWORDS = {"!", "{", "}", "then", "do", "else", "elif", "if", "while", "until"}
 _ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _DOT_GLOB = re.compile(r"(^|/)\.[^/]*[*?\[]")
-_SYSTEM_BIN = {"/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin", "/sbin", "/usr/sbin"}
-_PATTERN_PROGS = {"grep", "egrep", "fgrep", "rg", "ag", "ack", "sed", "awk"}
-_WRITERS = {
-    "cp", "mv", "rm", "tee", "ln", "touch", "chmod", "install", "dd", "truncate", "patch", "tar", "unzip",
-    "mkdir", "rsync",
-}
+_WRITERS = {"cp", "mv", "rm", "mkdir", "touch"}
 _OPS = set("();<>|&")
 
 
@@ -153,6 +147,8 @@ def _scan_words(command: str) -> None:
             raise _Deny("variable expansion is not allowed")
         elif c in "'\"":
             quote = c
+        elif c in "()":
+            raise _Deny("parentheses are not allowed")
         elif c.isspace() or c in _OPS:
             end_word()
         else:
@@ -213,68 +209,12 @@ def _check_assign(word: str) -> None:
         raise _Deny(f"environment assignment {name} is not allowed")
 
 
-def _strip_prefix(words: list[str]) -> list[str]:
-    """Drop keywords, VAR=x assignments and wrappers (env, command, xargs, ...) to find the program."""
+def _strip_assignments(words: list[str]) -> list[str]:
     i = 0
-    while i < len(words):
-        w = words[i]
-        if w in _KEYWORDS:
-            i += 1
-        elif _ASSIGN.match(w):
-            _check_assign(w)
-            i += 1
-        elif os.path.basename(w) in _WRAPPERS:
-            name = os.path.basename(w)
-            value_opts = _WRAPPERS[name]
-            i += 1
-            while i < len(words):
-                o = words[i]
-                if name == "env" and (o in ("-S", "-C", "--split-string", "--chdir") or o.startswith("-S")):
-                    raise _Deny("env -S/-C is not allowed")
-                if o.startswith("-") and o != "-":
-                    i += 2 if o in value_opts else 1
-                elif name == "env" and _ASSIGN.match(o):
-                    _check_assign(o)
-                    i += 1
-                elif name == "timeout" and re.fullmatch(r"[\d.]+[smhd]?", o):
-                    i += 1
-                else:
-                    break
-        else:
-            break
+    while i < len(words) and _ASSIGN.match(words[i]):
+        _check_assign(words[i])
+        i += 1
     return words[i:]
-
-
-def _check_interpreter(base: str, args: list[str]) -> None:
-    letters = "c" if base in _SHELLS else next(
-        (v for k, v in _INLINE_CODE.items() if base.startswith(k)), "c"
-    )
-    for a in args:
-        if a in _INTERP_BAD_ARGS or "data:" in a or a.startswith(("--eval", "--print", "--command")):
-            raise _Deny(f"{base} option {a!r} is not allowed")
-        if a == "-":
-            raise _Deny(f"{base} reading code from stdin is not allowed")
-    if base.startswith(("python", "pypy")) and "-m" in args:
-        i = args.index("-m")
-        if i + 1 < len(args) and args[i + 1] in ("pip", "pip3", "ensurepip"):
-            raise _Deny("pip is not allowed")
-    for a in args:
-        if a in ("--version", "-V", "--help", "-h"):
-            return
-    has_script = False
-    for a in args:
-        if a.startswith("--"):
-            continue
-        if a.startswith("-"):
-            if any(ch in letters for ch in a[1:]):
-                raise _Deny(f"{base} inline code is not allowed")
-            if base.startswith(("python", "pypy")) and a == "-m":
-                return
-            continue
-        has_script = True
-        break
-    if not has_script:
-        raise _Deny(f"{base} without a script file is not allowed")
 
 
 def _check_git(args: list[str]) -> None:
@@ -289,6 +229,8 @@ def _check_git(args: list[str]) -> None:
     if sub not in GIT_ALLOWED:
         raise _Deny(f"git {sub} is not allowed")
     rest = args[i + 1:]
+    if any(a.startswith("--output") for a in rest):
+        raise _Deny("git --output is not allowed")
 
     def flags(*short: str) -> bool:
         return any(
@@ -308,45 +250,50 @@ def _check_git(args: list[str]) -> None:
         raise _Deny("git grep pager option is not allowed")
 
 
-def _check_segment(words: list[str], bases: list[Path], root: Path) -> list[Path]:
-    """Check one simple command. Returns the (possibly updated) cwd bases."""
-    words = _strip_prefix(words)
-    if not words:
-        return bases
-    program, args = words[0], words[1:]
-    if program.startswith(("=", "-")):
-        raise _Deny(f"unresolvable program {program!r}")
-    if re.search(r"[$*?\[{}]", program):
-        raise _Deny(f"unresolvable program {program!r}")
-    base = os.path.basename(program).lower()
-    if "/" in program:
-        resolved = _resolve(program, bases[-1])
-        if not _inside(resolved, root) and str(resolved.parent) not in _SYSTEM_BIN:
-            raise _Deny(f"program outside worktree: {program!r}")
-    if base in DENY_PROGRAMS or base.startswith("ssh"):
-        raise _Deny(f"{base} is not allowed")
-    if base in _SHELLS or _INTERPRETER.match(base):
-        _check_interpreter(base, args)
-    if base == "git":
+def _check_program(base: str, args: list[str], bases: list[Path], root: Path) -> list[Path] | None:
+    """Per-program argument rules. Returns new cwd bases for `cd`, else None."""
+    if base in ("python", "python3"):
+        if args[:1] != ["-m"] or args[1:2] not in (["pytest"], ["unittest"]):
+            raise _Deny(f"{base} is only allowed as -m pytest / -m unittest")
+    elif base in _JS_RUNNERS:
+        if not args or args[0] not in ("test", "run"):
+            raise _Deny(f"{base} subcommand is not allowed")
+        if args[0] == "run" and not (len(args) > 1 and re.fullmatch(r"[\w:.-]+", args[1])):
+            raise _Deny(f"{base} run needs a plain script name")
+    elif base in _SUBCOMMANDS:
+        if not args or args[0] not in _SUBCOMMANDS[base]:
+            raise _Deny(f"{base} subcommand is not allowed")
+    elif base == "xcodebuild" and "-exportArchive" in args:
+        raise _Deny("xcodebuild -exportArchive is not allowed")
+    elif base in _BUILD_BAD:
+        if any(a.startswith(_BUILD_BAD[base]) for a in args):
+            raise _Deny(f"{base} option loading external files is not allowed")
+    elif base == "git":
         _check_git(args)
-    if base == "find" and any(a in ("-exec", "-execdir", "-ok", "-okdir") for a in args):
-        raise _Deny("find -exec is not allowed")
-    if base in _AWK and any(re.search(r"system|\||getline", a) for a in args):
-        raise _Deny("awk system/pipe/getline is not allowed")
-    if base in ("pip", "pip3") and any(a in ("install", "download") for a in args):
-        raise _Deny("pip install is not allowed")
-    write = base in _WRITERS or (
-        base == "sed" and any(a.startswith("--in-place") or (re.fullmatch(r"-[A-Za-z]*i[A-Za-z]*", a) is not None) for a in args)
-    )
-    if base == "cd":
+    elif base == "cd":
         targets = [a for a in args if a not in ("-P", "-L")]
-        if len(targets) != 1 or targets[0] == "-" or "$" in targets[0]:
+        if len(targets) != 1 or targets[0] == "-":
             raise _Deny("cd needs exactly one explicit target")
         _require_inside(targets[0], bases, root)
         return bases + [_resolve(targets[0], bases[-1])]
+    return None
+
+
+def _check_segment(words: list[str], bases: list[Path], root: Path) -> list[Path]:
+    """Check one simple command. Returns the (possibly updated) cwd bases."""
+    words = _strip_assignments(words)
+    if not words:
+        return bases
+    program, args = words[0], words[1:]
+    if program not in ALLOWED_PROGRAMS:
+        raise _Deny(f"program {program!r} is not on the allowlist")
+    base = program
+    new_bases = _check_program(base, args, bases, root)
+    if new_bases is not None:
+        return new_bases
     if base in ("echo", "printf"):
         return bases
-    skip_pattern = base in _PATTERN_PROGS or (base == "git" and "grep" in args)
+    skip_pattern = base == "git" and "grep" in args
     skip_next = False
     for a in args:
         if skip_next:
@@ -370,7 +317,7 @@ def _check_segment(words: list[str], bases: list[Path], root: Path) -> list[Path
         for value in values:
             if ".git" in (part.lower() for part in value.split("/")):
                 raise _Deny(f".git access denied: {value!r}")
-            if _path_like(value) or write:
+            if _path_like(value) or base in _WRITERS:
                 _require_inside(value, bases, root)
             elif value and any((b / value).exists() or (b / value).is_symlink() for b in bases):
                 _require_inside(value, bases, root)
