@@ -196,14 +196,30 @@ def _approve(store: Store, item: WorkItem, edit: bool, reply_only: bool) -> None
 
 @app.command()
 @locked
-def approve(item_id: int = typer.Argument(..., metavar="ID"),
-            edit_reply: bool = typer.Option(False, "--edit-reply", help="Edit the draft reply in $EDITOR.")) -> None:
-    """Approve the validated commit and reply. Delivery happens in `run`; nothing is pushed here."""
+def approve(item_ids: list[int] = typer.Argument(..., metavar="ID..."),
+            edit_reply: bool = typer.Option(False, "--edit-reply", help="Edit the draft reply in $EDITOR (one ID only).")) -> None:
+    """Approve the validated commit and reply of one or more items. Delivery happens in `run`; nothing is pushed here.
+
+    With several IDs each item is approved on its own: one that cannot be approved is reported and skipped, the
+    others still go through, and the exit code is 1 if any failed."""
+    ids = list(dict.fromkeys(item_ids))
+    if edit_reply and len(ids) > 1:
+        fail("--edit-reply works on one item at a time.")
     store = open_store()
-    item = get_item(store, item_id)
-    if item.state != State.AWAITING_APPROVAL:
-        fail(f"Item {item_id} is {item.state.value}; only AWAITING_APPROVAL items can be approved.")
-    _approve(store, item, edit_reply, reply_only=False)
+    failed: list[int] = []
+    for item_id in ids:
+        try:
+            item = get_item(store, item_id)
+            if item.state != State.AWAITING_APPROVAL:
+                fail(f"Item {item_id} is {item.state.value}; only AWAITING_APPROVAL items can be approved.")
+            _approve(store, item, edit_reply, reply_only=False)
+        except typer.Exit:
+            failed.append(item_id)
+    if len(ids) > 1:
+        typer.echo(f"Approved {len(ids) - len(failed)} of {len(ids)} items."
+                   + (f" Not approved: {', '.join(map(str, failed))}." if failed else ""))
+    if failed:
+        raise typer.Exit(1)
 
 
 @app.command()

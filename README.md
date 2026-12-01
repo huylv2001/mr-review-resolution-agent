@@ -130,7 +130,7 @@ While something waits for you, nothing touches GitLab: the branch, patch and dra
 |---|---|
 | `mr-agent queue` | Items awaiting approval or escalated: id, MR, state, category, reason. Items touching UI are flagged `⚠ UI change — needs visual check` |
 | `mr-agent show ID` | Reviewer comment, plan, checks, reviewer notes, violations, diff, policy reasons, draft reply, commit |
-| `mr-agent approve ID [--edit-reply]` | Approve the item's validated commit and reply (`--edit-reply` opens `$EDITOR`). Only for `AWAITING_APPROVAL` |
+| `mr-agent approve ID... [--edit-reply]` | Approve the validated commit and reply of one or more items (`mr-agent approve 4 5 6`; one that cannot be approved is reported and skipped, the rest go through). `--edit-reply` opens `$EDITOR` and takes a single ID. Only for `AWAITING_APPROVAL` |
 | `mr-agent reject ID [--note TEXT]` | Reject (final), drop its unpushed commit, demote the category one trust level |
 | `mr-agent retry ID --guidance TEXT` | Plan again from `TRIAGED` with your hint (attempts reset to 0); drops its unpushed commit |
 | `mr-agent implement ID` | For an escalated `optional_suggestion` or `unclear` item: treat it as a `code_change` |
@@ -187,7 +187,7 @@ git pull && .venv/bin/pip install -e '.[dev]' && scripts/install-skill.sh
 
 **Uninstall:** `rm -r ~/.claude/skills/mr-review`.
 
-Use it: `/mr-review` (queue), `/mr-review show 12`, `/mr-review approve 12`, `/mr-review reject 12`,
+Use it: `/mr-review` (queue), `/mr-review show 12`, `/mr-review approve 12`, `/mr-review approve 12 13 14`, `/mr-review approve all` (leaves out UI changes and escalated items), `/mr-review reject 12`,
 `/mr-review retry 12 "keep the old signature"`, `/mr-review pause`. Keep the checkout in a permanent folder:
 the installed skill points at it. `mr-agent run` (the poller) and anything that opens `$EDITOR`
 (`approve --edit-reply`, `reply`) still run in a normal terminal.
@@ -365,6 +365,13 @@ build_cmd = "./gradlew assembleDebug"   # optional
 test_cmd = "./gradlew test"             # optional
 lint_cmd = "./gradlew ktlintCheck"      # optional
 # policy_overrides = { max_lines = 50 }  # optional, per-project policy values
+```
+
+A fast, dependency-free check for an iOS project is a Swift syntax check of the files the agent changed
+(it runs in the validation sandbox, takes about a second, and catches syntax errors but not type errors):
+
+```toml
+lint_cmd = "( git -c core.quotepath=off diff --name-only HEAD; git -c core.quotepath=off ls-files -o --exclude-standard ) | grep '[.]swift$' | sort -u | while IFS= read -r f; do if [ -f \"$f\" ]; then xcrun swiftc -parse \"$f\" || exit 1; fi; done"
 ```
 
 Without `test_cmd`/`build_cmd`, validation relies on the tester subagent and CI. Unknown keys in

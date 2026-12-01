@@ -552,3 +552,33 @@ def test_run_notifications_are_echoed_to_the_terminal(home, monkeypatch, capsys)
     monkeypatch.setattr(cli, "notify_macos", lambda msg: None)
     cli._notify("trust: x demoted to L1 (edited)")
     assert "trust: x demoted to L1 (edited)" in capsys.readouterr().err
+
+
+def test_approve_several_items_at_once(orch):
+    orch.run_once()
+    first = orch.item("d1")
+    second = orch.store.upsert_item(1, 7, "d-extra", 999, base_sha=orch.base)
+    second.state = State.AWAITING_APPROVAL
+    second.plan = first.plan
+    second.category, second.commit_sha = first.category, first.commit_sha
+    orch.store.save(second)
+    r = invoke("approve", str(first.id), str(second.id))
+    assert r.exit_code == 0, r.output
+    assert orch.store.get(first.id).state == State.APPROVED
+    assert orch.store.get(second.id).state == State.APPROVED
+    assert "Approved 2 of 2" in r.output
+
+
+def test_approve_several_continues_after_a_bad_id(ready):
+    orch, item = ready
+    r = invoke("approve", "99", str(item.id), str(item.id))
+    assert r.exit_code == 1
+    assert orch.store.get(item.id).state == State.APPROVED  # the good one still went through, once
+    assert "No item 99" in r.output and "Approved 1 of 2" in r.output and "Not approved: 99" in r.output
+
+
+def test_approve_edit_reply_needs_a_single_item(ready):
+    orch, item = ready
+    r = invoke("approve", str(item.id), "98", "--edit-reply")
+    assert r.exit_code == 1 and "one item at a time" in r.output
+    assert orch.store.get(item.id).state == State.AWAITING_APPROVAL
