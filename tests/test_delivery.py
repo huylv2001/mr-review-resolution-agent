@@ -330,3 +330,21 @@ def test_auth_error_propagates(env, monkeypatch):
     monkeypatch.setattr(env.gl, "get_mr", boom)
     with pytest.raises(AuthError):
         env.step()
+
+
+def test_binary_change_escalates(env):
+    (env.wt / "blob.bin").write_bytes(bytes(range(256)))
+    wtm.commit(env.wt, "add blob")
+    env.diff = wtm.diff_since(env.wt, env.base)[0]
+    env.approve()
+    assert env.step().state == State.ESCALATED
+    assert env.kinds("push") == []
+    assert any("binary file change" in e["reason"] for e in env.kinds("transition"))
+
+
+@pytest.mark.parametrize("empty", ["", None])
+def test_missing_token_blocks_push(env, empty):
+    env.approve()
+    out = delivery.deliver_step(env.gl, env.store, env.item, env.cfg, env.wt, None, token_provider=lambda: empty)
+    assert out.state == State.APPROVED and env.kinds("push") == []
+    assert "GitLab token missing — run mr-agent setup" in env.kinds("error")[0]["error"]

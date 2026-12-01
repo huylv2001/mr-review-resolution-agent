@@ -86,3 +86,11 @@ def test_delivery_secrets_collects_env(monkeypatch):
     monkeypatch.setenv("UNRELATED", "nope")
     s = delivery_secrets("gl-token")
     assert "gl-token" in s and "sk-ant-key-value-1" in s and "oauth-token-value" in s and "nope" not in s
+
+
+def test_delivery_secrets_ignores_non_credential_anthropic_vars(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_MODEL", "claude-sonnet-5-5")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://api.anthropic.com")
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "auth-token-value")
+    s = delivery_secrets("gl-token")
+    assert "claude-sonnet-5-5" not in s and "https://api.anthropic.com" not in s and "auth-token-value" in s

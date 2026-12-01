@@ -21,6 +21,7 @@ _PATTERNS = {
     "AWS access key pattern": re.compile(r"AKIA[0-9A-Z]{16}"),
     "private key block": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
 }
+_ENV_CREDENTIALS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
 _RUN = re.compile(r"[A-Za-z0-9+/=_-]{%d,}" % ENTROPY_MIN_RUN)
 
 
@@ -96,6 +97,6 @@ def added_lines(diff: str) -> str:
 
 
 def delivery_secrets(gl_token: str) -> list[str]:
-    """The GitLab token plus the agent's model credentials from the environment."""
-    env = [v for k, v in os.environ.items() if k.startswith("ANTHROPIC_") or k == "CLAUDE_CODE_OAUTH_TOKEN"]
+    """The GitLab token plus the agent's model credentials (not ANTHROPIC_BASE_URL/MODEL etc.) from the environment."""
+    env = [os.environ.get(k, "") for k in _ENV_CREDENTIALS]
     return [s for s in [gl_token, *env] if s]

@@ -109,6 +109,10 @@ def deliver_step(gl: GitLabClient, store: Store, item: WorkItem, cfg: Config, wt
     token_provider = token_provider or _default_token(cfg)
     try:
         if item.state == State.APPROVED:
+            if not token_provider():
+                store.audit("error", {"item": item.id, "state": item.state.value,
+                                      "error": "GitLab token missing — run mr-agent setup"})
+                return item
             return _push_step(gl, store, item, cfg, wt, token_provider)
         if item.state == State.DELIVERED:
             return store.transition(item, State.AWAITING_CI, "awaiting_ci")
@@ -149,7 +153,8 @@ def _push_step(gl, store, item, cfg, wt, token_provider) -> WorkItem:
 
     secrets = delivery_secrets(token_provider())
     messages = _git(wt, "log", "--format=%B", f"{item.base_sha}..HEAD")
-    problems = [f"diff: {v}" for v in secret_scan([added_lines(diff)], secrets)]
+    problems = ["binary file change — review manually"] if "GIT binary patch" in diff else []
+    problems += [f"diff: {v}" for v in secret_scan([added_lines(diff)], secrets)]
     problems += [f"commit message: {v}" for v in secret_scan([messages], secrets)]
     problems += _reply_problems(item, secrets)
     if problems:
