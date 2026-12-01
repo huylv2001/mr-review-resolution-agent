@@ -275,3 +275,18 @@ push/reply/resolve commands. New notes can be added per "time step" to test the 
 - Default monitoring scope = MRs the user authored.
 - Default polling of 5 minutes.
 - Adding macOS system notifications.
+
+## 8. Implementation status (2026-12-01)
+
+Later rulings that refine this design (recorded during implementation):
+- **R17/R18:** approval binds to the item's own commit (`approved_sha = commit_sha`); delivery pushes exactly
+  that SHA and scans every commit in `base..approved_sha`.
+- **R19:** reject/skip/retry reset the worktree to the item's base instead of rebasing.
+- **R20:** independent validation runs under macOS `sandbox-exec`; a stack-reconciliation step keeps the
+  worktree equal to the remote plus live unpushed item commits; the agent may not `git commit`;
+  `pause` is lock-free; `limits.usd_per_call` caps each agent call; a `question` is always judged under
+  `answer_question` (L3).
+
+Still open: I4 (trust-evidence gaps), I5 (empty project list), I6 (`~` in `local_path`), I7
+(`owner_username` for bot tokens), minor polish, a scoped re-review of the R20 fixes, and the first live
+run. Details: README "Project status".

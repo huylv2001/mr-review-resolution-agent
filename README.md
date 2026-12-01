@@ -11,6 +11,11 @@ Implementation plan: [docs/plans/2026-12-01-mr-review-resolution-agent.md](docs/
 > **Autonomy is earned with evidence, per kind of work, and you always decide when it grows.**
 > Every delivery waits for your approval until you promote a category yourself.
 
+> **Status: work in progress — not ready for production use.** All components are built and tested
+> offline (fake GitLab, fake model), but a final review found issues that are only partly fixed and the
+> agent has never been run against real GitLab or a real model. See [Project status](#project-status)
+> before using it.
+
 ## How it works
 
 ```
@@ -149,10 +154,11 @@ Notes:
   commit (or were mid-implementation, or escalated with a commit) go back to `TRIAGED` with reason
   `stack_reset` and are planned again from scratch. Pushed items are never touched. `retry` refuses
   items that are already pushed.
-- Mutating commands (`approve`, `reply`, `reject`, `retry`, `skip`, `implement`, `pause`, `resume`,
-  `trust promote`) take a lock (`<home>/run.lock`) that `mr-agent run` also holds during each pass. If a
-  pass is running, the command waits up to 30 s, then fails with "the agent is mid-pass, try again".
-  Read-only commands (`queue`, `show`, `trust`, `audit`) never wait.
+- Mutating commands (`approve`, `reply`, `reject`, `retry`, `skip`, `implement`, `trust promote`) take a
+  lock (`<home>/run.lock`) that `mr-agent run` also holds during each pass. If a pass is running, the
+  command waits up to 30 s, then fails with "the agent is mid-pass, try again". `pause` and `resume` never
+  wait: they flip a flag that the running pass checks before every item and delivery step. Read-only
+  commands (`queue`, `show`, `trust`, `audit`) never wait.
 - `show` prints the reviewer's original comment (stored with the item, shown as untrusted text), the plan, checks, diff and draft reply.
   All output of `show`, `queue` and `audit` has ANSI escapes and control characters stripped and known
   secrets (the GitLab token, model credentials) redacted.
@@ -196,8 +202,10 @@ reopened, commit reverted.
   `y/N`. Nothing is ever promoted automatically.
 - **Demotion is automatic and immediate** (one level, streak counter reset): a rejection, a reopened
   thread, red CI after push, or a reverted commit.
-- **Ceilings:** UI changes and the `other` category always need approval; policy also requires approval
-  for `answer_question` below L3.
+- **Ceilings:** UI changes and the `other` category always need approval. A plan of kind `question` is
+  always judged under `answer_question`, whatever category the agent picked, and needs L3 to be delivered
+  without approval. Plans whose kind and category contradict each other (a `code_change` filed under
+  `answer_question`, or a `question` under a code category) escalate.
 
 ## Policy (what always needs a human)
 
@@ -223,19 +231,27 @@ guard is a best-effort policy layer; the controls that matter are the sandbox, t
 4. **Tool guard (`can_use_tool`) with a Bash program allowlist.** A command is allowed only if every
    segment's program is exactly one of: `ls cat head tail wc diff echo printf pwd true mkdir touch cp mv
    rm git pytest make ./gradlew gradle ./mvnw mvn npm yarn pnpm go cargo swift xcodebuild python python3
-   cd`, with per-program argument rules (for example `git` only `status diff log show add commit rm mv
-   restore stash ls-files rev-parse blame`, no `push`, `remote`, `config`, `reset`, `checkout`).
+   cd`, with per-program argument rules (for example `git` only `status diff log show add rm mv restore
+   ls-files rev-parse blame`; no `commit` or `stash` — mr-agent makes the item commit itself — and no
+   `push`, `remote`, `config`, `reset`, `checkout`).
    Shells, wrappers, `curl`, `wget`, `ssh`, `security`, `find`, `grep`, `sed` and `awk` are all denied.
    File tools may not leave the worktree or touch `.git`. **The allowlist is not configurable yet**;
    extending it means editing `ALLOWED_PROGRAMS` in `src/mr_agent/guards/agent_guard.py`.
-5. **Agent environment.** The GitLab token is never in the agent's environment or prompt. Variables such
+5. **Sandboxed independent validation.** The project's `lint_cmd`, `build_cmd` and `test_cmd` run the
+   agent's edited code, so they run under macOS `sandbox-exec`: no outbound network except localhost, no
+   Keychain service lookup, file writes only inside the worktree, temp directories and common build caches
+   (`~/.gradle`, `~/.m2`, `~/.npm`, `~/.cache`, `~/Library/Caches`, `~/.cargo`, `~/go`). Their environment
+   drops the model credentials and `SSH_AUTH_SOCK`/`GPG_AGENT_INFO`. If `sandbox-exec` is missing or
+   broken, the checks do not run and the item escalates. Builds that need to download dependencies must
+   find them in the caches already.
+6. **Agent environment.** The GitLab token is never in the agent's environment or prompt. Variables such
    as `GITLAB*`, shell-startup variables and `PYTHON*` are removed, mr-agent's own interpreter directory
    is removed from `PATH`, and git runs with `core.hooksPath=/dev/null` and `core.fsmonitor=false`
    pinned. Only the Python delivery layer can push, and it hands git the token through an askpass
    script that reads it from the environment.
-6. **Test-weakening checks.** Removed test files, added skip markers (`@skip`, `@Ignore`, `xit(`,
+7. **Test-weakening checks.** Removed test files, added skip markers (`@skip`, `@Ignore`, `xit(`,
    `it.skip`, `@pytest.mark.skip`, `XCTSkip`, `@Disabled`) and net-removed assertions escalate.
-7. **Secret scan before every push.** The diff of every commit being pushed, commit messages,
+8. **Secret scan before every push.** The diff of every commit being pushed, commit messages,
    author/committer fields and the reply are checked for: the GitLab token and the agent's model
    credentials (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`) in literal,
    base64, base64 unpadded, base64url (with and without padding), hex (lower and upper), reversed and
@@ -243,16 +259,23 @@ guard is a best-effort policy layer; the controls that matter are the sandbox, t
    `AKIA...`, private key blocks); and any run of 32 or more base64-like characters with Shannon entropy
    >= 4.0 ("possible encoded secret"). Merge commits and binary changes escalate. A hit escalates and never
    pushes; messages never echo the secret.
-8. **Approved SHA binding.** Approval stores the item's own commit (`approved_sha`, never `HEAD`), the
+9. **Approved SHA binding.** Approval stores the item's own commit (`approved_sha`, never `HEAD`), the
    hash of the diff `base_sha..approved_sha` and the hash of the final reply. Delivery re-checks that
    the commit is still in the history, the diff and reply hashes match, and the remote has not moved;
    otherwise the item returns to `AWAITING_APPROVAL` or `TRIAGED`. Exactly that SHA is pushed.
-9. **Transparent replies.** Every reply ends with `— 🤖 drafted by mr-agent`. Replies with an @mention,
+10. **Transparent replies.** Every reply ends with `— 🤖 drafted by mr-agent`. Replies with an @mention,
    a deadline promise (`tomorrow`, `next week`, `deadline`) or more than 1500 characters are blocked.
-10. **Brakes and quotas.** `mr-agent pause` / `resume`; defaults of 10 pushes per hour, 30 replies per day
+11. **Brakes and quotas.** `mr-agent pause` / `resume`; defaults of 10 pushes per hour, 30 replies per day
     and USD 20 per day of model usage (`[limits]`); exceeding one pauses the agent (`resume` to continue).
-    Agent calls get the remaining daily budget as their maximum, and failed calls are charged in full.
-11. **Right target only.** Only the MR's source branch; never the default or a protected branch; the MR
+    Each agent call may spend at most `usd_per_call` (default USD 5) or what is left of the day, whichever
+    is smaller; a failed or timed-out call is charged that full amount. `mr-agent run` checks the agent
+    sandbox once at startup and refuses to start without it, so a missing sandbox never costs budget.
+13. **Commit stack reconciliation.** At the start of every pass over an MR, the worktree must equal the
+    remote branch plus the commits of the MR's live, unpushed items, in order. Anything else (a commit left
+    by a skipped item, a commit the agent made itself, a rebase or force-push of the branch) resets the
+    worktree to the longest valid prefix and sends the items above it back to `TRIAGED` (`stack_reset`).
+    The item commit is always created directly on the item's base commit.
+12. **Right target only.** Only the MR's source branch; never the default or a protected branch; the MR
     must be open; never force-push; by default only MRs you authored; fork MRs are not supported and are
     escalated.
 
@@ -269,6 +292,9 @@ guard is a best-effort policy layer; the controls that matter are the sandbox, t
   verified with a live sandboxed run.
 - **The Bash allowlist is a policy layer, not a boundary:** allowed build and test tools execute code from
   the worktree.
+- **Sandboxed validation has only been tested with simple commands.** Real Gradle, Xcode or npm builds
+  may need more writable paths than the profile allows; such items will escalate until the profile is
+  extended in `src/mr_agent/validation.py`.
 - **Post-merge reverts are not detected.** Reverts are only noticed for 14 days after `DONE`, while the MR is
   still open, by checking the source branch.
 - **Fork MRs are unsupported** (escalated).
@@ -302,16 +328,18 @@ max_retries = 2
 push_per_hour = 10
 reply_per_day = 30
 usd_per_day = 20.0
+usd_per_call = 5.0                 # cap of one agent call; a failed call is charged this much
 
 [projects.12345]                    # one table per monitored project id
-local_path = "~/code/my-app"        # required
+local_path = "/Users/you/code/my-app"   # required; absolute path (`~` is not expanded yet)
 build_cmd = "./gradlew assembleDebug"   # optional
 test_cmd = "./gradlew test"             # optional
 lint_cmd = "./gradlew ktlintCheck"      # optional
 # policy_overrides = { max_lines = 50 }  # optional, per-project policy values
 ```
 
-Without `test_cmd`/`build_cmd`, validation relies on the tester subagent and CI.
+Without `test_cmd`/`build_cmd`, validation relies on the tester subagent and CI. Unknown keys in
+`config.toml` are ignored with a warning.
 
 ## Project layout
 
@@ -323,7 +351,8 @@ src/mr_agent/
   collector.py                     # retrieve + normalize threads, reviewer trust filter
   guards/                          # diff/reply checks, secret scan, agent tool guard
   policy.py, trust.py              # policy engine, trust ladder
-  worktree.py, validation.py       # isolated worktrees, independent re-validation
+  worktree.py, validation.py       # isolated worktrees, sandboxed independent re-validation
+  stack.py                         # commit-stack reconciliation and resets
   agents/                          # Resolution Agent + Poteto via Claude Agent SDK
   delivery.py                      # guarded push, CI wait, reply, resolve
   orchestrator.py, scheduler.py    # state machine driver, polling loop
@@ -339,6 +368,45 @@ src/mr_agent/
 Everything is built test-first. GitLab is behind a `GitLabClient` protocol with an in-memory fake backed
 by a real local git repository, and Claude is behind an `AgentRunner` protocol, so the whole cycle is
 tested offline with no network or model calls.
+
+## Project status
+
+Built and reviewed task by task (spec and quality review for every component, with an extra adversarial
+security review for the command guard, the agent SDK wiring and delivery). A final whole-branch review
+then found the issues below. Fixed so far:
+
+- **C1** validation of agent-written code runs sandboxed (no network, no Keychain, no credentials, no SSH
+  agent); git never runs repository hooks or fsmonitor.
+- **C2–C4** commit-stack reconciliation: a follow-up review note, an agent-made commit, or a rebase /
+  force-push of the MR branch no longer wedges the MR. The agent can no longer `git commit` or `git stash`.
+- **I1** skipping or replying to a pushed item no longer resets the stack.
+- **I2** `pause` works in the middle of a pass; `usd_per_call` caps each agent call; the agent sandbox is
+  checked once at startup; unknown config keys no longer crash.
+- **I3** questions always need `answer_question` at L3; contradictory plans escalate.
+
+**Not done yet** (do not rely on these behaviours):
+
+- **I4 — trust evidence gaps.** An edited reply records "changed" evidence but does not demote the
+  category yet; replying to a `code_change` item instead of approving its diff is recorded as
+  "unchanged"; demotions are not announced in the terminal; `answer_question` can never collect CI
+  evidence, so it cannot be promoted. Partial work is on the branch `wip/i4-trust-evidence`
+  (unfinished and untested).
+- **I5 — empty project list.** If setup is finished with no project ids, nothing is monitored and the
+  agent says nothing. Always add at least one project with its `local_path`.
+- **I6 — `~` in `local_path`** is not expanded; use an absolute path.
+- **I7 — bot tokens.** With a bot or project access token, "you" becomes the bot, so `only_own_mrs`
+  matches nothing and your own comments are treated as a reviewer's. Until an `owner_username` setting
+  exists, use your personal token (see the Keychain residual risk above) or turn `only_own_mrs` off only
+  if you understand that your own notes will then drive the agent.
+- **Minor polish from the final review:** remove the unused `drop_commit`; clean up worktrees and skip
+  items when an MR is merged or closed; make `show` render the exact approved commit diff; pass only
+  trusted reviewers' notes to the Resolution Agent; validate an edited reply before accepting it; add
+  `.gitlab/**`, `Makefile`, `Dockerfile*`, `conftest.py`, `pyproject.toml` and Gradle settings to
+  `sensitive_globs`; echo notifications in the terminal.
+- **Scoped re-review** of the fixes above has not run yet.
+- **Live run.** The agent has never been run against real GitLab or a real Claude model. That run must
+  confirm that the SDK sandbox (`filesystem.allowWrite`, network deny), the tester `PreToolUse` hook and the
+  GitLab reply de-duplication behave as the offline tests assume.
 
 ## Roadmap
 
