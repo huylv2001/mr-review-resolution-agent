@@ -41,6 +41,13 @@ CREATE TABLE IF NOT EXISTS agent_calls (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, item_id INTEGER, project_id INTEGER, mr_iid INTEGER,
   role TEXT NOT NULL, model TEXT NOT NULL, usd REAL NOT NULL, ok INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS notices (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL, mr_iid INTEGER NOT NULL,
+  discussion_id TEXT NOT NULL, kind TEXT NOT NULL, ref INTEGER NOT NULL, text TEXT NOT NULL,
+  resolve INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
+  detail TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL, done_at REAL,
+  UNIQUE (project_id, mr_iid, discussion_id, kind, ref)
+);
 CREATE TABLE IF NOT EXISTS flags (name TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS cost (day TEXT PRIMARY KEY, usd REAL NOT NULL);
 """
@@ -157,6 +164,40 @@ class Store:
     def count_events(self, kind: str, since_s: int) -> int:
         return self.conn.execute("SELECT COUNT(*) FROM audit WHERE kind=? AND ts>=?",
                                  (kind, time.time() - since_s)).fetchone()[0]
+
+    # --- notices: reasons to post on threads the agent did not act on ---
+
+    def notice_add(self, project_id: int, mr_iid: int, discussion_id: str, kind: str, ref: int, text: str,
+                   resolve: bool, now: float | None = None) -> bool:
+        """Queue a notice; False if the same (MR, thread, kind, reference) was queued before."""
+        cur = self.conn.execute(
+            "INSERT OR IGNORE INTO notices (project_id, mr_iid, discussion_id, kind, ref, text, resolve, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            (project_id, mr_iid, discussion_id, kind, ref, text, int(resolve), time.time() if now is None else now))
+        self.conn.commit()
+        return cur.rowcount == 1
+
+    @staticmethod
+    def _notice(r: sqlite3.Row) -> dict:
+        return {**dict(r), "resolve": bool(r["resolve"])}
+
+    def notices_list(self) -> list[dict]:
+        return [self._notice(r) for r in self.conn.execute("SELECT * FROM notices ORDER BY id")]
+
+    def notices_pending(self, project_id: int, mr_iid: int) -> list[dict]:
+        rows = self.conn.execute("SELECT * FROM notices WHERE project_id=? AND mr_iid=? AND status='pending' ORDER BY id",
+                                 (project_id, mr_iid)).fetchall()
+        return [self._notice(r) for r in rows]
+
+    def notice_finish(self, notice_id: int, status: str, detail: str = "") -> None:
+        self.conn.execute("UPDATE notices SET status=?, detail=?, done_at=? WHERE id=?",
+                          (status, detail, time.time(), notice_id))
+        self.conn.commit()
+
+    def notice_attempt(self, notice_id: int) -> int:
+        self.conn.execute("UPDATE notices SET attempts = attempts + 1 WHERE id=?", (notice_id,))
+        self.conn.commit()
+        return self.conn.execute("SELECT attempts FROM notices WHERE id=?", (notice_id,)).fetchone()[0]
 
     # --- cost log: one row per agent call, to see where the money goes ---
 

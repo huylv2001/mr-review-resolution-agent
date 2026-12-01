@@ -21,6 +21,7 @@ from mr_agent.config import Config, PolicyConfig, ProjectConfig
 from mr_agent.gitlab.base import AuthError, GitLabClient
 from mr_agent.guards.diff_checks import reply_violations
 from mr_agent.guards.secret_scan import added_lines, delivery_secrets, secret_scan
+from mr_agent.notices import notice_text
 from mr_agent.owner import owner_id
 from mr_agent.models import TERMINAL, Discussion, MergeRequest, State, ValidationReport, WorkItem
 from mr_agent.store import Store
@@ -339,6 +340,9 @@ def _code_context(wt: Path, d: Discussion) -> str:
 
 def _escalate(ctx, item: WorkItem, reason: str) -> None:
     ctx.store.transition(item, State.ESCALATED, reason)
+    if ctx.cfg.skip_notices and item.plan and item.plan.kind in ("optional_suggestion", "unclear"):
+        ctx.store.notice_add(item.project_id, item.mr_iid, item.discussion_id, "escalated", item.id,
+                             notice_text("escalated"), False)  # waiting for a human: say so, keep the thread open
     ctx.notify(f"mr-agent: !{item.mr_iid} thread {item.discussion_id} escalated: {reason[:120]}")
 
 

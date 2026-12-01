@@ -221,3 +221,19 @@ def test_filters_apply_before_the_trust_lookup(fake_gl, store, cfg, monkeypatch)
     monkeypatch.setattr(fake_gl, "access_level", lambda *a: calls.append(a) or 0)
     assert collect(fake_gl, store, cfg, fake_gl.current_user()) == []
     assert calls == []  # not one permission lookup was spent on a filtered note
+
+
+def test_a_filtered_comment_queues_a_notice_that_resolves_when_notices_are_on(fake_gl, store, cfg):
+    cfg.skip_notices = True
+    cfg.skip_patterns = ["handle none"]
+    collect(fake_gl, store, cfg, fake_gl.current_user())
+    collect(fake_gl, store, cfg, fake_gl.current_user())
+    [n] = [n for n in store.notices_list() if n["discussion_id"] == "d1"]
+    assert (n["kind"], n["resolve"], n["status"]) == ("filtered", True, "pending")
+    assert "skip_patterns" in n["text"] and "handle none" in n["text"]
+
+
+def test_no_notice_is_queued_when_notices_are_off(fake_gl, store, cfg):
+    cfg.ignore_authors = ["rev"]
+    collect(fake_gl, store, cfg, fake_gl.current_user())
+    assert store.notices_list() == []

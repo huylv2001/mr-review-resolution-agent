@@ -8,6 +8,7 @@ from collections.abc import Callable
 from .config import Config
 from .gitlab.base import GitLabClient
 from .owner import owner_id
+from .notices import notice_text
 from .models import TERMINAL, Discussion, Note, State, User, WorkItem
 
 TRUSTED_ACCESS_LEVEL = 30  # Developer
@@ -82,6 +83,8 @@ def collect(gl: GitLabClient, store, cfg: Config, me: User,
                 continue
             if (why := _filter_reason(cfg, note)):
                 _audit_filtered(store, mr, d, note, why)
+                if cfg.skip_notices:
+                    store.notice_add(mr.project_id, mr.iid, d.id, "filtered", note.id, notice_text("filtered", why), True)
                 continue
             if not _is_trusted(gl, cfg, mr.project_id, note):
                 _audit_ignored(store, mr, d, note)

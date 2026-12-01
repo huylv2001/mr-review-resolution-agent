@@ -114,6 +114,7 @@ class Config:
                 re.compile(pattern)
             except re.error as e:
                 raise ValueError(f"skip_patterns: {pattern!r} is not a valid regular expression ({e})") from e
+    skip_notices: bool = False  # post a short reason on threads the agent does not act on (see notices.py)
     auto_rebase: bool = False  # rebase an idle MR that GitLab says needs it (through GitLab's rebase API)
     owner_username: str | None = None  # whose MRs to work on when the token is a bot's (I7)
 

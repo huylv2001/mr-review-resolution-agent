@@ -23,6 +23,7 @@ from mr_agent.gitlab.fake import FakeGitLab
 from mr_agent.gitlab.rest import RestGitLab
 from mr_agent.guards.diff_checks import SIGNATURE, finalize_reply, reply_violations
 from mr_agent.guards.secret_scan import secret_scan
+from mr_agent.notices import notice_problems, notice_text
 from mr_agent.models import ALLOWED, TERMINAL, Category, State, WorkItem
 from mr_agent.lock import run_lock
 from mr_agent.orchestrator import Context
@@ -193,6 +194,26 @@ def _require_move(item: WorkItem, to: State) -> None:
         fail(f"Item {item.id} is {item.state.value}; it cannot move to {to.value}.")
 
 
+_NOTICE_HINT = (" A reason will be posted on the thread and the thread resolved on the next pass of `mr-agent run`.")
+
+
+def _notice_for(item: WorkItem, kind: str, note: str) -> str | None:
+    """The reply to post for `kind` when skip_notices is on (checked now, so a bad note changes nothing); else None."""
+    cfg = config.load()
+    if cfg is None or not cfg.skip_notices:
+        return None
+    text = notice_text(kind, note)
+    if (problems := notice_problems(text, known_secrets())):
+        fail("The reason cannot be posted: " + "; ".join(problems))
+    return text
+
+
+def _queue_notice(store: Store, item: WorkItem, kind: str, text: str | None) -> bool:
+    if text is None:
+        return False
+    return store.notice_add(item.project_id, item.mr_iid, item.discussion_id, kind, item.id, text, True)
+
+
 def _approve(store: Store, item: WorkItem, edit: bool, reply_only: bool) -> None:
     if not reply_only and (item.plan is None or item.plan.kind == "code_change") and not _worktree(item).exists():
         fail(f"The MR worktree for item {item.id} is missing ({_worktree(item)}). Run `mr-agent run --once` to recreate it.")
@@ -272,14 +293,17 @@ def _discard_commit(store: Store, item: WorkItem) -> None:
 
 @app.command()
 @locked
-def reject(item_id: int = typer.Argument(..., metavar="ID"), note: str = typer.Option("", "--note")) -> None:
+def reject(item_id: int = typer.Argument(..., metavar="ID"),
+           note: str = typer.Option("", "--note", help="The reason; posted on the thread when skip_notices is on.")) -> None:
     """Reject the work: drop its commit and demote the category one trust level."""
     store = open_store()
     item = get_item(store, item_id)
     _require_move(item, State.REJECTED)
+    text = _notice_for(item, "rejected", note)
     _discard_commit(store, item)
     _move(store, item, State.REJECTED, f"rejected: {note}" if note else "rejected")
     store.audit("reject", {"item": item.id, "note": note})
+    _queue_notice(store, item, "rejected", text)
     trust.demote(store, str(item.category or (item.plan.category if item.plan else Category.other)), "rejected",
                  notify=typer.echo)
     typer.echo(f"Item {item.id} rejected.")
@@ -306,14 +330,17 @@ def retry(item_id: int = typer.Argument(..., metavar="ID"),
 
 @app.command()
 @locked
-def skip(item_id: int = typer.Argument(..., metavar="ID")) -> None:
+def skip(item_id: int = typer.Argument(..., metavar="ID"),
+         note: str = typer.Option("", "--note", help="The reason; posted on the thread when skip_notices is on.")) -> None:
     """Leave the thread to a human; drops the item's unpushed commit."""
     store = open_store()
     item = get_item(store, item_id)
     _require_move(item, State.SKIPPED)
+    text = _notice_for(item, "skipped", note)
     _discard_commit(store, item)
     _move(store, item, State.SKIPPED, "skipped by user")
-    typer.echo(f"Item {item.id} skipped.")
+    queued = _queue_notice(store, item, "skipped", text)
+    typer.echo(f"Item {item.id} skipped." + (_NOTICE_HINT if queued else ""))
 
 
 @app.command()
