@@ -257,7 +257,7 @@ def test_sdk_runner_returns_cost_on_error(monkeypatch):
     assert run(SdkRunner().run("p", ClaudeAgentOptions())) == (None, 0.7)
 
 
-class TesterRunner(FakeRunner):
+class DispatchingRunner(FakeRunner):
     """Invokes the wrapped can_use_tool like the CLI would, dispatching the tester (optionally) and editing."""
 
     def __init__(self, dispatch=True, agent_tool="Task"):
@@ -283,12 +283,12 @@ def _run_tester(tmp_path, monkeypatch, runner, fps):
 
 @pytest.mark.parametrize("tool", ["Task", "Agent"])
 def test_tester_modified_detected(tmp_path, monkeypatch, tool):
-    out = _run_tester(tmp_path, monkeypatch, TesterRunner(agent_tool=tool), ["pre", "pre2", "final"])
+    out = _run_tester(tmp_path, monkeypatch, DispatchingRunner(agent_tool=tool), ["pre", "final"])
     assert out["tester_modified"] is True and "tester_ran" not in out and out["worktree_fingerprint"] == "final"
 
 
 def test_tester_unmodified_and_not_dispatched(tmp_path, monkeypatch):
-    out = _run_tester(tmp_path, monkeypatch, TesterRunner(), ["same", "same", "same"])
+    out = _run_tester(tmp_path, monkeypatch, DispatchingRunner(), ["same", "same"])
     assert out["tester_modified"] is False
-    out = _run_tester(tmp_path, monkeypatch, TesterRunner(dispatch=False), ["fp"])
+    out = _run_tester(tmp_path, monkeypatch, DispatchingRunner(dispatch=False), ["fp"])
     assert out["tester_ran"] is False and "tester_modified" not in out
