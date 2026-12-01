@@ -49,6 +49,7 @@ def sandbox_settings(wt: Path) -> dict:
         "autoAllowBashIfSandboxed": False,
         "allowUnsandboxedCommands": False,
         "network": {"allowedDomains": [], "allowMachLookup": []},
+        # Passed through to the CLI untyped; NOT verified with a live sandboxed run.
         # Not in the SDK's SandboxSettings TypedDict, but the CLI reads sandbox.filesystem from the settings JSON.
         "filesystem": {"allowWrite": [str(Path(wt).resolve())]},
     }

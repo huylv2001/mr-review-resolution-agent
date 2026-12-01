@@ -272,3 +272,19 @@ def test_agent_env_strips_secrets(monkeypatch):
     assert {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "PATH", "HOME"} <= set(env)
     for gone in ("GITLAB_TOKEN", "my_secret", "DB_PASSWORD", "GIT_ASKPASS", "gitlab_url", "MR_AGENT_GIT_TOKEN", "GH_TOKEN"):
         assert gone not in env
+
+
+def test_agent_env_removes_own_python_from_path(monkeypatch, tmp_path):
+    import sys
+    from pathlib import Path
+    own = str(Path(sys.prefix, "bin"))
+    monkeypatch.setenv("PATH", f"{own}:/usr/bin:{tmp_path}")
+    for k in ("VIRTUAL_ENV", "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP"):
+        monkeypatch.setenv(k, "x")
+    env = agent_env()
+    assert env["PATH"].split(":") == ["/usr/bin", str(tmp_path)]
+    assert not {"VIRTUAL_ENV", "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP"} & set(env)
+
+
+def test_agent_tool_allowed_like_task(wt):
+    assert check_tool("Agent", {"prompt": "x"}, wt)[0] is True

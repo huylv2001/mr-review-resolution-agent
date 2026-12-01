@@ -14,19 +14,24 @@ the worktree, add a branch in `_check_program`. Keep rules strict and simple.
 This remains a best-effort policy layer, not a security boundary: the allowed build/test tools run
 code from the worktree. The hard controls are the OS-level sandbox (Task 9: network off, filesystem
 limits) and the pre-push secret scan (Task 10).
+
+R13 keychain mitigation: the sandbox profile cannot deny Mach lookup of com.apple.SecurityServer, so
+`agent_env()` removes mr-agent's own interpreter dir from PATH and strips VIRTUAL_ENV/PYTHON* variables,
+so the agent cannot reach the venv's `keyring` package and read the stored GitLab token.
 """
 import glob
 import logging
 import os
 import re
 import shlex
+import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
 from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny, ToolPermissionContext
 
-ALLOWED_TOOLS = {"Read", "Edit", "Write", "MultiEdit", "Glob", "Grep", "Bash", "Task", "TodoWrite"}
+ALLOWED_TOOLS = {"Read", "Edit", "Write", "MultiEdit", "Glob", "Grep", "Bash", "Task", "Agent", "TodoWrite"}
 log = logging.getLogger(__name__)
 _READ_TOOLS = {"Read", "Glob", "Grep"}
 _PATH_KEYS = ("file_path", "path", "notebook_path")
@@ -436,6 +441,15 @@ _SHELL_STARTUP = {"CDPATH", "BASH_ENV", "ENV", "ZDOTDIR", "PROMPT_COMMAND"}
 _SECRET_KEY = re.compile(r"TOKEN|GITLAB|SECRET|PASSWORD|GIT_ASKPASS", re.IGNORECASE)
 
 
+_PYTHON_ENV = {"VIRTUAL_ENV", "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP"}
+
+
+def _path_without_own_python(path: str) -> str:
+    own = {Path(sys.prefix, "bin").resolve(), Path(sys.executable).parent.resolve()}
+    kept = [d for d in path.split(os.pathsep) if d and Path(d).resolve() not in own]
+    return os.pathsep.join(kept)
+
+
 def agent_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
     """Copy of the environment without credentials for the agent process.
 
@@ -451,7 +465,12 @@ def agent_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
             continue
         if _SECRET_KEY.search(k) and not (u.startswith("ANTHROPIC_") or u == "CLAUDE_CODE_OAUTH_TOKEN"):
             continue
+        if u in _PYTHON_ENV:
+            continue
         keep[k] = v
+    keep["PATH"] = _path_without_own_python(keep["PATH"]) if "PATH" in keep else keep.get("PATH", "")
+    if not keep["PATH"]:
+        del keep["PATH"]
     # Neutralise repo-level code execution via git hooks and fsmonitor.
     keep.update({
         "GIT_CONFIG_COUNT": "2",
