@@ -121,3 +121,19 @@ def test_only_own_mrs_filter(fake_gl, store, cfg):
     cfg.only_own_mrs = False
     collect(fake_gl, store, cfg, other)
     assert {i.discussion_id for i in store.list()} == {"d1"}
+
+
+def test_reopen_without_new_note_fires_once(fake_gl, store, cfg):
+    me = fake_gl.current_user()
+    collect(fake_gl, store, cfg, me)
+    done = store.find(1, 7, "d1")
+    _drive_to_done(store, done)
+    fake_gl.resolve(1, 7, "d1")
+    fake_gl._find("d1").resolved = False  # reviewer re-opens, no new note
+    reopened: list = []
+    first = collect(fake_gl, store, cfg, me, on_reopened=reopened.append)
+    second = collect(fake_gl, store, cfg, me, on_reopened=reopened.append)
+    assert [i.id for i in reopened] == [done.id]
+    cur = store.find(1, 7, "d1")
+    assert cur.id != done.id and cur.state == State.NEW and cur.last_note_id == done.last_note_id
+    assert [i.id for i in first] == [cur.id] and second == []

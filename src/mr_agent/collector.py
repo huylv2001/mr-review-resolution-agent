@@ -36,8 +36,8 @@ def collect(gl: GitLabClient, store, cfg: Config, me: User,
             on_reopened: Callable[[WorkItem], None] = lambda item: None) -> list[WorkItem]:
     """Sync open-MR discussions into the store; return the newly created (NEW) items.
 
-    `on_reopened` is called with a DONE item whose thread got a fresh reviewer note
-    after the agent resolved it; that note is then handled like any new note.
+    `on_reopened` is called with a DONE item whose thread is unresolved again (a new
+    note is not required); the latest trusted note then starts a new item.
     """
     created: list[WorkItem] = []
     mrs = gl.list_open_mrs(me.id if cfg.only_own_mrs else None, list(cfg.projects))
@@ -50,18 +50,20 @@ def collect(gl: GitLabClient, store, cfg: Config, me: User,
                 if item is not None and item.state not in TERMINAL:
                     store.transition(item, State.SKIPPED, "resolved_by_human")
                 continue
+            reopened = item is not None and item.state == State.DONE
+            if reopened:
+                on_reopened(item)
             note = _actionable_note(d, me)
             if note is None:
                 continue
             if not _is_trusted(gl, cfg, mr.project_id, note):
                 _audit_ignored(store, mr, d, note)
                 continue
-            if item is not None and note.id <= item.last_note_id:
-                continue
-            if item is not None:
-                if item.state == State.DONE:
-                    on_reopened(item)
-                elif item.state not in TERMINAL:
+            if item is not None and not reopened:
+                if note.id <= item.last_note_id:
+                    continue
+                if item.state not in TERMINAL:
                     store.transition(item, State.SKIPPED, "superseded")
-            created.append(store.upsert_item(mr.project_id, mr.iid, d.id, note.id, base_sha=mr.sha))
+            created.append(store.upsert_item(mr.project_id, mr.iid, d.id, note.id,
+                                             base_sha=mr.sha, force_new=reopened))
     return created

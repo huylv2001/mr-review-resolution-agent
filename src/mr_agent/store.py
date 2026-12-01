@@ -71,10 +71,12 @@ class Store:
         )
 
     def upsert_item(self, project_id: int, mr_iid: int, discussion_id: str,
-                    last_note_id: int, base_sha: str = "") -> WorkItem:
-        """Return the latest item for the thread if it covers last_note_id, else start a new round."""
+                    last_note_id: int, base_sha: str = "", force_new: bool = False) -> WorkItem:
+        """Return the latest item for the thread if it covers last_note_id, else start a new round.
+
+        force_new starts a new round even if the latest item already covers last_note_id."""
         cur = self.find(project_id, mr_iid, discussion_id)
-        if cur is not None and cur.last_note_id >= last_note_id:
+        if cur is not None and cur.last_note_id >= last_note_id and not force_new:
             return cur
         c = self.conn.execute(
             "INSERT INTO items (project_id, mr_iid, discussion_id, last_note_id, state, base_sha)"
