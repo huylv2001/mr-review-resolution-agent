@@ -94,13 +94,18 @@ class FakeGitLab:
         return MergeRequest(
             m["project_id"], m["iid"], m["title"], m["source_branch"], m["target_branch"],
             m["state"], m["author_id"], self._remote_head(m["source_branch"]), m["web_url"],
-            m.get("source_project_id", m["project_id"]),
+            m.get("source_project_id", m["project_id"]), m.get("detailed_merge_status", ""),
         )
 
     def list_open_mrs(self, author_id: int | None, project_ids: list[int]) -> list[MergeRequest]:
         mr = self._mr_obj()
         ok = mr.state == "opened" and mr.project_id in project_ids and author_id in (None, mr.author_id)
         return [mr] if ok else []
+
+    def rebase(self, project_id: int, iid: int) -> None:
+        self._check_mr(project_id, iid)
+        self.calls.append(("rebase", project_id, iid))
+        self._mr["detailed_merge_status"] = "mergeable"
 
     def get_mr(self, project_id: int, iid: int) -> MergeRequest:
         self._check_mr(project_id, iid)

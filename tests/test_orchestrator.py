@@ -676,3 +676,122 @@ def test_merged_mr_skips_items_and_removes_worktree(orch):
     assert orch.item("d1").state == State.SKIPPED
     assert "mr_merged" in orch.reasons(orch.item("d1").id)
     assert not orch.wt.exists()
+
+
+# --- auto-rebase ---
+
+def rebases(o):
+    return [c for c in o.gl.calls if c[0] == "rebase"]
+
+
+def idle_data():
+    data = fixture_data()
+    data["discussions"] = []  # nothing to work on: the MR holds no work
+    return data
+
+
+def needs_rebase(o, status="need_rebase"):
+    o.gl._mr["detailed_merge_status"] = status
+
+
+def test_idle_mr_that_needs_a_rebase_is_rebased_once(make_orch):
+    o = make_orch(data=idle_data(), auto_rebase=True)
+    needs_rebase(o)
+    o.run_once()
+    assert rebases(o) == [("rebase", 1, 7)] and [e["head"] for e in o.audit("rebase")] == [o.remote_head()]
+    needs_rebase(o)  # GitLab has not finished yet: not asked again within 10 minutes
+    o.run_once()
+    assert len(rebases(o)) == 1
+
+
+def test_rebase_is_asked_again_after_ten_minutes(make_orch):
+    o = make_orch(data=idle_data(), auto_rebase=True)
+    needs_rebase(o)
+    o.run_once()
+    o.ctx.now = lambda: time.time() + 700
+    needs_rebase(o)
+    o.run_once()
+    assert len(rebases(o)) == 2
+
+
+def test_no_rebase_while_an_item_holds_work(make_orch):
+    o = make_orch(auto_rebase=True)
+    o.run_once()  # d1 reaches AWAITING_APPROVAL
+    assert o.item("d1").state == State.AWAITING_APPROVAL
+    needs_rebase(o)
+    o.run_once()
+    o.run_once()
+    assert rebases(o) == []
+    assert len(o.audit("rebase_deferred")) == 1  # said once per head, not on every pass
+    assert o.item("d1").state == State.AWAITING_APPROVAL  # its work was not thrown away
+
+
+def test_deferred_rebase_happens_when_the_mr_is_idle_again(make_orch):
+    o = make_orch(auto_rebase=True)
+    o.run_once()
+    needs_rebase(o)
+    o.run_once()
+    assert rebases(o) == []
+    item = o.item("d1")
+    o.store.transition(o.store.get(item.id), State.SKIPPED, "test: done with it")
+    o.run_once()
+    assert len(rebases(o)) == 1
+
+
+@pytest.mark.parametrize("cfg_kw", [{"auto_rebase": False}, {}])
+def test_auto_rebase_is_off_by_default(make_orch, cfg_kw):
+    o = make_orch(data=idle_data(), **cfg_kw)
+    needs_rebase(o)
+    o.run_once()
+    assert rebases(o) == []
+
+
+def test_no_rebase_when_paused(make_orch):
+    o = make_orch(data=idle_data(), auto_rebase=True)
+    o.store.set_flag("paused", "user")
+    needs_rebase(o)
+    o.run_once()
+    assert rebases(o) == []
+
+
+def test_no_rebase_for_a_protected_source_branch(make_orch):
+    data = idle_data()
+    data["branches"]["1"]["feature/x"] = {"protected": True, "default": False}
+    o = make_orch(data=data, auto_rebase=True)
+    needs_rebase(o)
+    o.run_once()
+    assert rebases(o) == []
+
+
+def test_conflicts_are_reported_once_and_not_rebased(make_orch):
+    o = make_orch(data=idle_data(), auto_rebase=True)
+    needs_rebase(o, "conflict")
+    o.run_once()
+    o.run_once()
+    assert rebases(o) == []
+    assert len([n for n in o.notes if "conflict" in n]) == 1
+
+
+def test_a_failing_rebase_is_audited_and_does_not_stop_the_pass(make_orch):
+    o = make_orch(data=idle_data(), auto_rebase=True)
+    needs_rebase(o)
+
+    def boom(project_id, iid):
+        raise RuntimeError("GitLab PUT /rebase failed: HTTP 403")
+
+    o.gl.rebase = boom
+    o.run_once()
+    o.run_once()
+    assert len(o.audit("rebase_failed")) == 1  # reported once per head, not on every pass
+    assert len([n for n in o.notes if "could not rebase" in n]) == 1
+
+
+def test_not_the_owners_mr_is_not_rebased(make_orch):
+    data = idle_data()
+    data["mr"]["author_id"] = 3  # someone else's MR; only_own_mrs stays on
+    o = make_orch(data=data, auto_rebase=True, only_own_mrs=False)
+    o.gl._me = o.gl._users[2]  # the token's user is not the MR author
+    o.cfg.only_own_mrs = True
+    needs_rebase(o)
+    o.run_once()
+    assert rebases(o) == []

@@ -144,9 +144,13 @@ def _pause_if_over(store: Store, cfg: Config, *names: str) -> bool:
 
 
 def _mr_guard(gl: GitLabClient, cfg: Config, item: WorkItem, mr: MergeRequest, me_id: int) -> list[str]:
+    return mr_guard(gl, cfg, mr, me_id)
+
+
+def mr_guard(gl: GitLabClient, cfg: Config, mr: MergeRequest, me_id: int) -> list[str]:
     """Reasons the MR must not be touched (spec item 8). Empty list = fine."""
     reasons = []
-    protected, default = gl.branch_info(item.project_id, mr.source_branch)
+    protected, default = gl.branch_info(mr.project_id, mr.source_branch)
     if default or protected:
         reasons.append(f"source branch {mr.source_branch!r} is {'default' if default else 'protected'}")
     if cfg.only_own_mrs and mr.author_id != me_id:

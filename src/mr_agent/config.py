@@ -59,6 +59,7 @@ class Config:
     limits: Limits = field(default_factory=Limits)
     trusted_reviewers: list[str] = field(default_factory=list)
     only_own_mrs: bool = True
+    auto_rebase: bool = False  # rebase an idle MR that GitLab says needs it (through GitLab's rebase API)
     owner_username: str | None = None  # whose MRs to work on when the token is a bot's (I7)
 
 

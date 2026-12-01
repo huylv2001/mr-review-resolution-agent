@@ -192,6 +192,16 @@ Use it: `/mr-review` (queue), `/mr-review show 12`, `/mr-review approve 12`, `/m
 the installed skill points at it. `mr-agent run` (the poller) and anything that opens `$EDITOR`
 (`approve --edit-reply`, `reply`) still run in a normal terminal.
 
+## Auto-rebase
+
+With `auto_rebase = true`, an MR of yours that GitLab reports as needing a rebase (`need_rebase`) is rebased
+through GitLab's own rebase API: mr-agent never rewrites history or force-pushes. A rebase rewrites the branch, so
+it only happens when **none of the MR's items holds work** (nothing being implemented, validated, awaiting
+approval, approved, pushed or awaiting CI); otherwise it waits and rebases on a later pass. MRs with conflicts are
+never touched: you get one notification. It follows the same guard as delivery (your MRs only, no forks, no
+protected or default source branch) and counts toward `push_per_hour`. Failures (for example a token without
+permission) are audited and notified once. Design: `docs/specs/2026-12-01-auto-rebase-design.md`.
+
 ## Delivery
 
 Done by the next `mr-agent run` pass, in this order, each step idempotent:
@@ -341,6 +351,7 @@ model = "claude-sonnet-5-5"
 max_turns = 40
 thread_timeout_s = 1200            # also the timeout for each build/test/lint command
 only_own_mrs = true
+auto_rebase = false                # rebase an MR GitLab says needs it, when none of its items holds work
 trusted_reviewers = []             # usernames trusted regardless of project access level
 
 [policy]
