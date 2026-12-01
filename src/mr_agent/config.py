@@ -10,12 +10,43 @@ import tomli_w
 
 
 @dataclass
+class UiVerifyConfig:
+    """Optional UI verification of an MR on a device (spec 2026-12-01-ui-verifier-design.md). Off by default."""
+    enabled: bool = False
+    auto: bool = False
+    platform: str = "ios"            # ios (v1) | android | web
+    app_id: str = ""                 # bundle id
+    device: str = ""                 # simulator device type name, e.g. "iPhone 17 Pro"
+    build_cmd: str = ""
+    app_path: str = ""               # where build_cmd leaves the .app, relative to the build copy
+    baseline: str = "after_only"
+    build_timeout_s: int = 3600
+    timeout_s: int = 900
+    max_usd: float = 1.0
+    max_steps: int = 40
+
+    def validate(self) -> None:
+        if not self.enabled:
+            return
+        if self.platform not in ("ios", "android", "web"):
+            raise ValueError(f"ui_verify.platform {self.platform!r} is not one of ios, android, web")
+        if self.platform != "ios":
+            raise ValueError(f"ui_verify.platform {self.platform!r} is not supported yet (only ios)")
+        if self.baseline != "after_only":
+            raise ValueError(f"ui_verify.baseline {self.baseline!r} is not supported yet (only after_only)")
+        for name in ("app_id", "device", "build_cmd", "app_path"):
+            if not getattr(self, name):
+                raise ValueError(f"ui_verify.{name} is required when ui_verify is enabled")
+
+
+@dataclass
 class ProjectConfig:
     local_path: str
     build_cmd: str | None = None
     test_cmd: str | None = None
     lint_cmd: str | None = None
     policy_overrides: dict = field(default_factory=dict)
+    ui_verify: UiVerifyConfig | None = None
 
     def __post_init__(self) -> None:
         self.local_path = os.path.expanduser(self.local_path)  # I6
@@ -87,13 +118,25 @@ def _known(cls, d: dict, where: str) -> dict:
     return {k: v for k, v in d.items() if k in names}
 
 
+def _project(pid: int, raw: dict) -> ProjectConfig:
+    raw = dict(raw)
+    uv = raw.pop("ui_verify", None)
+    project = ProjectConfig(**_known(ProjectConfig, raw, f"projects.{pid}."))
+    if uv is not None:
+        project.ui_verify = UiVerifyConfig(**_known(UiVerifyConfig, uv, f"projects.{pid}.ui_verify."))
+        try:
+            project.ui_verify.validate()
+        except ValueError as e:
+            raise ValueError(f"project {pid}: {e}") from e
+    return project
+
+
 def load() -> Config | None:
     p = _path()
     if not p.exists():
         return None
     d = _known(Config, tomllib.loads(p.read_text()), "")
-    d["projects"] = {int(k): ProjectConfig(**_known(ProjectConfig, v, f"projects.{k}."))
-                     for k, v in d.get("projects", {}).items()}
+    d["projects"] = {int(k): _project(int(k), v) for k, v in d.get("projects", {}).items()}
     d["policy"] = PolicyConfig(**_known(PolicyConfig, d.get("policy", {}), "policy."))
     d["limits"] = Limits(**_known(Limits, d.get("limits", {}), "limits."))
     return Config(**d)

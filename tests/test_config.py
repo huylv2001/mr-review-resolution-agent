@@ -40,3 +40,79 @@ def test_usd_per_call_default():
 def test_local_path_tilde_is_expanded(home):
     import os
     assert config.ProjectConfig(local_path="~/code/x").local_path == os.path.expanduser("~/code/x")
+
+
+# --- ui_verify ---
+
+import pytest  # noqa: E402
+
+from mr_agent.config import UiVerifyConfig  # noqa: E402
+
+
+def _enabled(**kw) -> UiVerifyConfig:
+    base = dict(enabled=True, platform="ios", app_id="vn.x.App", device="iPhone 17 Pro",
+                build_cmd="make", app_path="build/App.app")
+    return UiVerifyConfig(**{**base, **kw})
+
+
+def test_ui_verify_defaults_are_off():
+    uv = UiVerifyConfig()
+    assert (uv.enabled, uv.auto, uv.platform, uv.baseline) == (False, False, "ios", "after_only")
+    assert (uv.build_timeout_s, uv.timeout_s, uv.max_usd, uv.max_steps) == (3600, 900, 1.0, 40)
+    assert ProjectConfig(local_path="/x").ui_verify is None
+
+
+def test_ui_verify_round_trips_through_toml(home):
+    uv = _enabled(auto=True, timeout_s=300, max_usd=2.5)
+    cfg = Config(gitlab_url="https://gl.example.com", projects={1: ProjectConfig(local_path="/x", ui_verify=uv)})
+    config.save(cfg)
+    assert "[projects.1.ui_verify]" in (config.home() / "config.toml").read_text()
+    assert config.load().projects[1].ui_verify == uv
+
+
+def test_missing_ui_verify_block_stays_none(home):
+    config.save(Config(gitlab_url="https://gl.example.com", projects={1: ProjectConfig(local_path="/x")}))
+    assert config.load().projects[1].ui_verify is None
+
+
+def test_unknown_ui_verify_key_is_ignored_with_a_warning(home, capsys):
+    (config.home() / "config.toml").write_text(
+        'gitlab_url = "https://gl.example.com"\n[projects.1]\nlocal_path = "/x"\n'
+        '[projects.1.ui_verify]\nnope = 1\n')
+    assert config.load().projects[1].ui_verify == UiVerifyConfig()
+    assert "projects.1.ui_verify.nope" in capsys.readouterr().err
+
+
+def test_validate_rejects_before_after():
+    with pytest.raises(ValueError, match="not supported yet"):
+        _enabled(baseline="before_after").validate()
+
+
+@pytest.mark.parametrize("platform", ["android", "web"])
+def test_validate_rejects_other_platforms_when_enabled(platform):
+    with pytest.raises(ValueError, match="not supported yet"):
+        _enabled(platform=platform).validate()
+
+
+def test_validate_rejects_an_unknown_platform():
+    with pytest.raises(ValueError, match="platform"):
+        _enabled(platform="symbian").validate()
+
+
+@pytest.mark.parametrize("missing", ["app_id", "device", "build_cmd", "app_path"])
+def test_validate_requires_these_when_enabled(missing):
+    with pytest.raises(ValueError, match=missing):
+        _enabled(**{missing: ""}).validate()
+
+
+def test_validate_ignores_a_disabled_block():
+    UiVerifyConfig().validate()
+    UiVerifyConfig(enabled=False, platform="web").validate()
+
+
+def test_load_validates_and_names_the_project(home):
+    (config.home() / "config.toml").write_text(
+        'gitlab_url = "https://gl.example.com"\n[projects.4]\nlocal_path = "/x"\n'
+        '[projects.4.ui_verify]\nenabled = true\n')
+    with pytest.raises(ValueError, match="project 4"):
+        config.load()
