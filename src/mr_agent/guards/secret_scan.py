@@ -25,7 +25,7 @@ _ENV_CREDENTIALS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OA
 _RUN = re.compile(r"[A-Za-z0-9+/=_-]{%d,}" % ENTROPY_MIN_RUN)
 
 
-def _forms(secret: str) -> dict[str, str]:
+def secret_forms(secret: str) -> dict[str, str]:
     raw = secret.encode()
     b64 = base64.b64encode(raw).decode()
     b64u = base64.urlsafe_b64encode(raw).decode()
@@ -65,7 +65,7 @@ def secret_scan(texts: list[str], secrets: list[str]) -> list[str]:
     candidates = []  # (label, needle)
     for i, secret in enumerate(s for s in secrets if len(s) >= MIN_SECRET_LEN):
         seen: set[str] = set()
-        for name, needle in _forms(secret).items():
+        for name, needle in secret_forms(secret).items():
             if needle not in seen:
                 seen.add(needle)
                 candidates.append((f"known secret #{i + 1} ({name})", needle))

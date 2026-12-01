@@ -204,3 +204,14 @@ def test_worktree_fingerprint_fails_closed_on_nested_repo(repos, home):
     (wt / "sub" / "f.txt").write_text("x\n")
     a, b = wtm.worktree_fingerprint(wt), wtm.worktree_fingerprint(wt)
     assert a.startswith("unfingerprintable:") and b.startswith("unfingerprintable:") and a != b
+
+
+def test_diff_range_is_commit_to_commit(repos, home):
+    _, _, _, wt = setup(repos, home)
+    base = git(wt, "rev-parse", "HEAD")
+    _commit_file(wt, "a.txt", "a\n")
+    sha = _commit_file(wt, "b.txt", "b\n")
+    (wt / "c.txt").write_text("uncommitted\n")
+    _commit_file(wt, "d.txt", "d\n")
+    diff = wtm.diff_range(wt, base, sha)
+    assert "+a" in diff and "+b" in diff and "uncommitted" not in diff and "+d" not in diff

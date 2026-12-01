@@ -89,6 +89,11 @@ class MergeRequest:
     author_id: int
     sha: str
     web_url: str
+    source_project_id: int | None = None  # differs from project_id for fork MRs
+
+    def __post_init__(self):
+        if self.source_project_id is None:
+            self.source_project_id = self.project_id
 
 
 @dataclass
@@ -142,3 +147,4 @@ class WorkItem:
     guidance: str | None = None
     base_sha: str = ""
     category: Category | None = None
+    approved_sha: str | None = None

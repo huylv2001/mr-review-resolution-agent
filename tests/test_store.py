@@ -105,3 +105,25 @@ def test_count_events_respects_since(store):
     store.conn.execute("UPDATE audit SET ts = ts - 7200")
     assert store.count_events("push", 3600) == 0
     assert store.count_events("push", 10800) == 1
+
+
+def test_approved_sha_roundtrip(store):
+    item = new_item(store)
+    item.approved_sha = "deadbeef"
+    store.save(item)
+    assert store.get(item.id).approved_sha == "deadbeef"
+
+
+def test_migrates_old_schema_without_approved_sha(home):
+    import sqlite3
+    path = home / "old.db"
+    c = sqlite3.connect(path)
+    c.execute("CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL,"
+              " mr_iid INTEGER NOT NULL, discussion_id TEXT NOT NULL, last_note_id INTEGER NOT NULL,"
+              " state TEXT NOT NULL, plan TEXT, report TEXT, decision TEXT, attempts INTEGER NOT NULL DEFAULT 0,"
+              " commit_sha TEXT, diff_hash TEXT, reply_hash TEXT, reply_text TEXT, guidance TEXT,"
+              " base_sha TEXT NOT NULL DEFAULT '', category TEXT)")
+    c.execute("INSERT INTO items (project_id, mr_iid, discussion_id, last_note_id, state) VALUES (1,2,'d',3,'NEW')")
+    c.commit()
+    c.close()
+    assert Store(path).get(1).approved_sha is None

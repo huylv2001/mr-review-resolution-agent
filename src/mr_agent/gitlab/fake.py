@@ -91,6 +91,7 @@ class FakeGitLab:
         return MergeRequest(
             m["project_id"], m["iid"], m["title"], m["source_branch"], m["target_branch"],
             m["state"], m["author_id"], self._remote_head(m["source_branch"]), m["web_url"],
+            m.get("source_project_id", m["project_id"]),
         )
 
     def list_open_mrs(self, author_id: int | None, project_ids: list[int]) -> list[MergeRequest]:

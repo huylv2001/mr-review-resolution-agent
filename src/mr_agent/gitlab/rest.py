@@ -68,7 +68,8 @@ class RestGitLab:
     @staticmethod
     def _mr(d: dict) -> MergeRequest:
         return MergeRequest(d["project_id"], d["iid"], d["title"], d["source_branch"], d["target_branch"],
-                            d["state"], d["author"]["id"], d.get("sha") or "", d["web_url"])
+                            d["state"], d["author"]["id"], d.get("sha") or "", d["web_url"],
+                            d.get("source_project_id", d["project_id"]))
 
     def list_open_mrs(self, author_id: int | None, project_ids: list[int]) -> list[MergeRequest]:
         params: dict = {"state": "opened"}

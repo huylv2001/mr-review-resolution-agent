@@ -3,7 +3,7 @@ import urllib.parse
 
 import pytest
 
-from mr_agent.guards.secret_scan import added_lines, delivery_secrets, secret_scan
+from mr_agent.guards.secret_scan import added_lines, delivery_secrets, secret_forms, secret_scan
 
 TOKEN = "??>>~~ tok/en+Secret=value"  # base64 has + and /, so base64url and url-encoding differ
 
@@ -94,3 +94,7 @@ def test_delivery_secrets_ignores_non_credential_anthropic_vars(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "auth-token-value")
     s = delivery_secrets("gl-token")
     assert "claude-sonnet-5-5" not in s and "https://api.anthropic.com" not in s and "auth-token-value" in s
+
+
+def test_secret_forms_public():
+    assert TOKEN in secret_forms(TOKEN).values() and len(secret_forms(TOKEN)) >= 9

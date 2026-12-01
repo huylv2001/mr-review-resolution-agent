@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import os
 import subprocess
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -16,11 +17,14 @@ from mr_agent import credentials, trust, worktree as wtm
 from mr_agent.config import Config
 from mr_agent.gitlab.base import AuthError, GitLabClient
 from mr_agent.guards.diff_checks import SIGNATURE, finalize_reply, reply_violations
-from mr_agent.guards.secret_scan import added_lines, delivery_secrets, secret_scan
+from mr_agent.guards.secret_scan import MIN_SECRET_LEN, added_lines, delivery_secrets, secret_forms, secret_scan
 from mr_agent.models import MergeRequest, State, WorkItem
 from mr_agent.store import InvalidTransition, Store
 
 _FORBIDDEN_PUSH_ARGS = {"-f", "-d", "--force", "--delete", "--mirror", "--prune"}
+_GIT = ["git", "-c", "core.fsmonitor=false"]
+_PATCH_OPTS = ["--binary", "--no-renames", "--no-ext-diff", "--no-textconv"]
+NO_PIPELINE_GRACE_S = 180
 
 
 def sha256(s: str) -> str:
@@ -31,13 +35,18 @@ def _mr_key(item: WorkItem) -> str:
     return f"{item.project_id}!{item.mr_iid}"
 
 
-def approve(store: Store, item: WorkItem, reply_text: str | None, diff: str) -> WorkItem:
-    """Record what the human approved: the final reply and the exact diff. `reply_text` None keeps the draft."""
+def approve(store: Store, item: WorkItem, reply_text: str | None, wt: Path) -> WorkItem:
+    """Record what the human approved: the final reply and the exact commits (HEAD of the worktree).
+
+    `reply_text` None keeps the draft. The diff hash covers base_sha..approved_sha, commit to commit."""
     draft = finalize_reply(item.plan.draft_reply if item.plan else "")
     final = draft if reply_text is None else finalize_reply(reply_text)
+    if not final.removesuffix(SIGNATURE).strip() and (item.plan is None or item.plan.kind != "code_change"):
+        raise ValueError("cannot approve an empty reply for a non code_change item")
+    item.approved_sha = _git(wt, "rev-parse", "HEAD").strip()
+    item.diff_hash = sha256(wtm.diff_range(wt, item.base_sha, item.approved_sha))
     item.reply_text = final
     item.reply_hash = sha256(final)
-    item.diff_hash = sha256(diff)
     store.transition(item, State.APPROVED, "approved")
     category = item.category or (item.plan.category if item.plan else None)
     trust.record(store, item.id, str(category or "other"), approved_unchanged=final == draft, mr_key=_mr_key(item))
@@ -51,13 +60,44 @@ def _assert_ff_only_argv(argv: list[str]) -> None:
 
 
 def _git(wt: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=wt, check=True, capture_output=True, text=True).stdout
+    return subprocess.run([*_GIT, *args], cwd=wt, check=True, capture_output=True, text=True).stdout
 
 
-def _push(gl: GitLabClient, wt: Path, project_id: int, branch: str) -> None:
-    argv = ["git", "-c", "core.hooksPath=/dev/null", "push", gl.push_url(project_id), f"HEAD:refs/heads/{branch}"]
+def _is_ancestor(wt: Path, a: str, b: str) -> bool:
+    return subprocess.run([*_GIT, "merge-base", "--is-ancestor", a, b], cwd=wt, capture_output=True).returncode == 0
+
+
+def _push(gl: GitLabClient, wt: Path, project_id: int, branch: str, sha: str) -> None:
+    """Push exactly `sha` (never HEAD) as a fast-forward of the source branch."""
+    argv = [*_GIT, "-c", "core.hooksPath=/dev/null", "push", gl.push_url(project_id), f"{sha}:refs/heads/{branch}"]
     _assert_ff_only_argv(argv)
-    subprocess.run(argv, cwd=wt, env={**os.environ, **gl.git_env()}, check=True, capture_output=True, text=True)
+    env = {k: v for k, v in {**os.environ, **gl.git_env()}.items()
+           if not (k.startswith("GIT_TRACE") or k == "GIT_CURL_VERBOSE")}
+    subprocess.run(argv, cwd=wt, env=env, check=True, capture_output=True, text=True)
+
+
+def _scan_commits(wt: Path, base: str, sha: str, secrets: list[str]) -> list[str]:
+    """Scan every commit in base..sha: added patch lines, message, author/committer. Merges and binaries escalate."""
+    problems = []
+    if _git(wt, "rev-list", "--merges", f"{base}..{sha}").strip():
+        problems.append("merge commit in range — review manually")
+    for c in _git(wt, "rev-list", "--reverse", f"{base}..{sha}").split():
+        patch = _git(wt, "show", *_PATCH_OPTS, "--format=", c)
+        if "GIT binary patch" in patch:
+            problems.append(f"commit {c[:8]}: binary file change — review manually")
+        texts = {"diff": added_lines(patch), "message": _git(wt, "show", "-s", "--format=%B", c),
+                 "author/committer": _git(wt, "show", "-s", "--format=%an%n%ae%n%cn%n%ce", c)}
+        for what, text in texts.items():
+            problems += [f"commit {c[:8]} {what}: {v}" for v in secret_scan([text], secrets)]
+    return problems
+
+
+def _redact(msg: str, secrets: list[str]) -> str:
+    for secret in secrets:
+        if len(secret) >= MIN_SECRET_LEN:
+            for form in secret_forms(secret).values():
+                msg = msg.replace(form, "[redacted]")
+    return msg
 
 
 def _default_token(cfg: Config) -> Callable[[], str]:
@@ -106,85 +146,89 @@ def deliver_step(gl: GitLabClient, store: Store, item: WorkItem, cfg: Config, wt
     """Advance one item by one delivery step. See module docstring for the failure contract."""
     if item.state not in (State.APPROVED, State.DELIVERED, State.AWAITING_CI) or store.get_flag("paused"):
         return item
-    token_provider = token_provider or _default_token(cfg)
+    token = (token_provider or _default_token(cfg))()
+    secrets = delivery_secrets(token)
     try:
         if item.state == State.APPROVED:
-            if not token_provider():
+            if not token:
                 store.audit("error", {"item": item.id, "state": item.state.value,
                                       "error": "GitLab token missing — run mr-agent setup"})
                 return item
-            return _push_step(gl, store, item, cfg, wt, token_provider)
+            return _push_step(gl, store, item, cfg, wt, secrets)
         if item.state == State.DELIVERED:
             return store.transition(item, State.AWAITING_CI, "awaiting_ci")
-        return _ci_step(gl, store, item, cfg, wt, now, token_provider)
+        return _ci_step(gl, store, item, cfg, now, secrets)
     except (AuthError, InvalidTransition):
         raise
     except Exception as e:  # GitLab/git failure: keep the state, retry on the next loop
-        msg = str(getattr(e, "stderr", None) or e)
-        for secret in delivery_secrets(token_provider()):
-            msg = msg.replace(secret, "[redacted]")
+        msg = _redact(str(getattr(e, "stderr", None) or e), secrets)
         store.audit("error", {"item": item.id, "state": item.state.value, "error": msg[:500]})
         return item
 
 
-def _push_step(gl, store, item, cfg, wt, token_provider) -> WorkItem:
+def _push_audited(store: Store, item: WorkItem) -> dict | None:
+    return next((e for e in reversed(store.audit_log())
+                 if e["kind"] == "push" and e.get("item") == item.id and e.get("sha") == item.commit_sha), None)
+
+
+def _push_step(gl, store, item, cfg, wt, secrets) -> WorkItem:
     if _pause_if_over(store, cfg, "usd_per_day", "push_per_hour"):
         return item
     mr = gl.get_mr(item.project_id, item.mr_iid)
     if mr.state != "opened":
         return store.transition(item, State.SKIPPED, f"mr_{mr.state}")
+    if mr.source_project_id != mr.project_id:
+        return _escalate(store, item, ["fork MR not supported"])
     if reasons := _mr_guard(gl, cfg, item, mr, gl.current_user().id):
         return _escalate(store, item, reasons)
 
-    head = _git(wt, "rev-parse", "HEAD").strip()
-    already_pushed = mr.sha == head
+    sha = item.approved_sha
+    already_pushed = bool(sha) and mr.sha == sha
     if not already_pushed and mr.sha != item.base_sha:
         return store.transition(item, State.TRIAGED, "remote_moved")
 
-    # What is approved is what is sent (item 3): exact reply, exact diff, nothing uncommitted.
-    clean = not _git(wt, "status", "--porcelain").strip()
-    is_descendant = subprocess.run(["git", "merge-base", "--is-ancestor", item.base_sha, "HEAD"], cwd=wt,
-                                   capture_output=True).returncode == 0
-    if not (clean and is_descendant and sha256(item.reply_text or "") == item.reply_hash):
-        return store.transition(item, State.AWAITING_APPROVAL, "approval_mismatch")
-    diff = wtm.diff_since(wt, item.base_sha)[0]
-    if sha256(diff) != item.diff_hash:
+    # What is approved is what is sent (item 3): the exact commits, the exact reply, nothing rewritten since.
+    approved_ok = (bool(sha) and _is_ancestor(wt, item.base_sha, sha) and _is_ancestor(wt, sha, "HEAD")
+                   and sha256(item.reply_text or "") == item.reply_hash
+                   and sha256(wtm.diff_range(wt, item.base_sha, sha)) == item.diff_hash)
+    if not approved_ok:
         return store.transition(item, State.AWAITING_APPROVAL, "approval_mismatch")
 
-    secrets = delivery_secrets(token_provider())
-    messages = _git(wt, "log", "--format=%B", f"{item.base_sha}..HEAD")
-    problems = ["binary file change — review manually"] if "GIT binary patch" in diff else []
-    problems += [f"diff: {v}" for v in secret_scan([added_lines(diff)], secrets)]
-    problems += [f"commit message: {v}" for v in secret_scan([messages], secrets)]
-    problems += _reply_problems(item, secrets)
+    problems = _scan_commits(wt, item.base_sha, sha, secrets) + _reply_problems(item, secrets)
     if problems:
         return _escalate(store, item, problems)
 
+    item.commit_sha = sha
     if not already_pushed:
-        _push(gl, wt, item.project_id, mr.source_branch)
-        store.audit("push", {"item": item.id, "branch": mr.source_branch, "sha": head})
-    item.commit_sha = head
+        _push(gl, wt, item.project_id, mr.source_branch, sha)
+    if _push_audited(store, item) is None:  # also covers a crash between push and its audit entry
+        store.audit("push", {"item": item.id, "branch": mr.source_branch, "sha": sha, "recovered": already_pushed})
     store.transition(item, State.DELIVERED, "pushed")
     return store.transition(item, State.AWAITING_CI, "awaiting_ci")
 
 
-def _ci_step(gl, store, item, cfg, wt, now, token_provider) -> WorkItem:
+def _ci_step(gl, store, item, cfg, now, secrets) -> WorkItem:
     if _pause_if_over(store, cfg, "usd_per_day"):
         return item
-    sha = item.commit_sha or _git(wt, "rev-parse", "HEAD").strip()
-    status = gl.pipeline_status(item.project_id, sha)
+    status = gl.pipeline_status(item.project_id, item.commit_sha)
     if status in ("failed", "canceled"):
         trust.mark(store, item.id, "ci_green_first_try", False)
         trust.demote(store, str(item.category or "other"), "ci_failed", now)
         return _escalate(store, item, [f"ci_failed ({status})"])
-    if status not in (None, "success"):
+    if status == "manual":
+        return _escalate(store, item, ["CI needs manual action"])
+    if status is None:  # the pipeline may simply not exist yet right after the push
+        pushed = _push_audited(store, item)
+        if pushed and (time.time() if now is None else now) - pushed["ts"] < NO_PIPELINE_GRACE_S:
+            return item
+    elif status not in ("success", "skipped"):
         return item  # running / pending / anything unfinished: wait
 
     mr = gl.get_mr(item.project_id, item.mr_iid)
     if mr.state != "opened":
         return store.transition(item, State.SKIPPED, f"mr_{mr.state}")
     trust.mark(store, item.id, "ci_green_first_try", True)
-    problems = _reply_problems(item, delivery_secrets(token_provider()))
+    problems = _reply_problems(item, secrets)
     if sha256(item.reply_text or "") != item.reply_hash:
         problems.append("reply changed after approval")
     if problems:

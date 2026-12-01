@@ -1,4 +1,6 @@
+import os
 import subprocess
+import time
 
 import pytest
 
@@ -32,28 +34,27 @@ class Env:
         self.wt = wtm.ensure_worktree(self.cfg.projects[1], mr, home)
         self.item = self.make_item()
 
-    def make_item(self, content="def add(a, b):\n    return (a or 0) + (b or 0)\n", message="fix: handle None"):
+    def make_item(self, content="def add(a, b):\n    return (a or 0) + (b or 0)\n", message="fix: handle None",
+                  discussion="d1", base=None, note=101):
         (self.wt / "calc.py").write_text(content)
         sha = wtm.commit(self.wt, message)
-        diff = wtm.diff_since(self.wt, self.base)[0]
         s = self.store
-        item = s.upsert_item(1, 7, "d1", 101, base_sha=self.base)
+        item = s.upsert_item(1, 7, discussion, note, base_sha=base or self.base)
         for st in (State.TRIAGED, State.PLANNED, State.IMPLEMENTING, State.VALIDATING, State.AWAITING_APPROVAL):
             s.transition(item, st, "test")
         item.plan = Plan("code_change", Category.null_check, False, "s", [], ["calc.py"], DRAFT)
         item.category = Category.null_check
         item.commit_sha = sha
         s.save(item)
-        self.diff = diff
         return item
 
     def approve(self, reply=None):
-        self.item = delivery.approve(self.store, self.item, reply, self.diff)
+        self.item = delivery.approve(self.store, self.item, reply, self.wt)
         return self.item
 
-    def step(self, **kw):
-        self.item = delivery.deliver_step(self.gl, self.store, self.item, self.cfg, self.wt, None,
-                                          token_provider=provider, **kw)
+    def step(self, now=None, token=provider):
+        self.item = delivery.deliver_step(self.gl, self.store, self.item, self.cfg, self.wt, now,
+                                          token_provider=token)
         return self.item
 
     def kinds(self, kind):
@@ -69,7 +70,8 @@ def test_approve_stores_hashes_and_trust(env):
     item = env.approve()
     assert item.state == State.APPROVED
     assert item.reply_text == DRAFT + SIGNATURE
-    assert item.reply_hash == delivery.sha256(item.reply_text) and item.diff_hash == delivery.sha256(env.diff)
+    assert item.reply_hash == delivery.sha256(item.reply_text) and item.approved_sha == git(env.wt, "rev-parse", "HEAD")
+    assert item.diff_hash == delivery.sha256(wtm.diff_range(env.wt, env.base, item.approved_sha))
     row = env.store.conn.execute("SELECT * FROM trust_evidence WHERE item_id=?", (item.id,)).fetchone()
     assert row["approved_unchanged"] == 1 and row["category"] == "null_check"
 
@@ -98,10 +100,11 @@ def test_happy_path_push_wait_ci_reply_resolve(env):
     assert row[0] == 1
 
 
-def test_no_pipeline_counts_as_green(env):
+def test_no_pipeline_waits_then_counts_as_green(env):
     env.approve()
     env.step()
-    assert env.step().state == State.DONE
+    assert env.step(now=time.time() + 60).state == State.AWAITING_CI and env.gl.calls == []
+    assert env.step(now=time.time() + 200).state == State.DONE
     assert env.store.conn.execute("SELECT ci_green_first_try FROM trust_evidence").fetchone()[0] == 1
 
 
@@ -144,11 +147,97 @@ def test_hash_mismatch_requires_reapproval(env):
     assert env.kinds("push") == []
 
 
-def test_diff_mismatch_requires_reapproval(env):
+def test_amend_after_approval_requires_reapproval(env):
     env.approve()
-    (env.wt / "calc.py").write_text("sneaky = 1\n")  # uncommitted change after approval
+    (env.wt / "calc.py").write_text("sneaky = 1\n")
+    git(env.wt, "commit", "-a", "--amend", "-m", "rewritten")
     assert env.step().state == State.AWAITING_APPROVAL
     assert env.kinds("push") == []
+
+
+def test_extra_commit_after_approval_is_not_pushed(env):
+    approved = env.approve().approved_sha
+    (env.wt / "extra.txt").write_text("late\n")
+    wtm.commit(env.wt, "late commit")
+    assert env.step().state == State.AWAITING_CI
+    assert git(env.remote, "rev-parse", "refs/heads/feature/x") == approved != git(env.wt, "rev-parse", "HEAD")
+    assert env.item.commit_sha == approved
+
+
+def test_stacked_items_push_their_own_sha(env):
+    a = env.approve().approved_sha
+    env.step()
+    assert git(env.remote, "rev-parse", "refs/heads/feature/x") == a
+    env.item = env.make_item("def add(a, b):\n    return b + a\n", "fix: second", discussion="d2", base=a, note=102)
+    b = env.approve().approved_sha
+    assert b != a
+    assert env.step().state == State.AWAITING_CI
+    assert git(env.remote, "rev-parse", "refs/heads/feature/x") == b
+    assert [e["sha"] for e in env.kinds("push")] == [a, b]
+
+
+def test_secret_added_then_removed_in_later_commit_escalates(env):
+    (env.wt / "tmp.txt").write_text(f"t = {TOKEN}\n")
+    wtm.commit(env.wt, "add tmp")
+    (env.wt / "tmp.txt").unlink()
+    wtm.commit(env.wt, "remove tmp")
+    env.approve()
+    assert env.step().state == State.ESCALATED
+    assert env.kinds("push") == []
+
+
+def test_secret_in_commit_identity_escalates(env):
+    (env.wt / "i.txt").write_text("i\n")
+    git(env.wt, "add", ".")
+    envv = {**os.environ, "GIT_AUTHOR_NAME": TOKEN, "GIT_AUTHOR_EMAIL": "a@example.com",
+            "GIT_COMMITTER_NAME": "C", "GIT_COMMITTER_EMAIL": "c@example.com"}
+    subprocess.run(["git", "commit", "-q", "-m", "ident"], cwd=env.wt, env=envv, check=True)
+    env.approve()
+    assert env.step().state == State.ESCALATED
+    assert env.kinds("push") == []
+
+
+def test_merge_commit_escalates(env):
+    git(env.wt, "checkout", "-q", "-b", "side", env.base)
+    (env.wt / "s.txt").write_text("s\n")
+    wtm.commit(env.wt, "side")
+    git(env.wt, "checkout", "-q", "mr-agent/1-7")
+    git(env.wt, "merge", "--no-ff", "-m", "merge side", "side")
+    env.approve()
+    assert env.step().state == State.ESCALATED
+    assert env.kinds("push") == []
+
+
+def test_fork_mr_escalates(env):
+    env.approve()
+    env.gl._mr["source_project_id"] = 99
+    assert env.step().state == State.ESCALATED
+    assert any("fork MR not supported" in e["reason"] for e in env.kinds("transition"))
+    assert env.kinds("push") == []
+
+
+def test_pipeline_skipped_is_green(env):
+    env.approve()
+    env.step()
+    env.gl.set_pipeline(env.item.commit_sha, "skipped")
+    assert env.step().state == State.DONE
+
+
+def test_pipeline_manual_escalates(env):
+    env.approve()
+    env.step()
+    env.gl.set_pipeline(env.item.commit_sha, "manual")
+    assert env.step().state == State.ESCALATED
+    assert any("CI needs manual action" in e["reason"] for e in env.kinds("transition"))
+    assert env.gl.calls == []
+
+
+def test_recovery_path_writes_missing_push_audit(env):
+    env.approve()
+    git(env.wt, "push", str(env.remote), f"{env.item.approved_sha}:refs/heads/feature/x")  # pushed, then died
+    assert env.kinds("push") == []
+    assert env.step().state == State.AWAITING_CI
+    assert len(env.kinds("push")) == 1
 
 
 def test_refuses_default_or_protected_branch(env):
@@ -178,7 +267,7 @@ def test_refuses_foreign_mr_when_only_own(env):
 
 
 def test_never_force_push(env, monkeypatch):
-    env.approve()
+    approved = env.approve().approved_sha
     argvs = []
     real = subprocess.run
 
@@ -191,7 +280,7 @@ def test_never_force_push(env, monkeypatch):
     pushes = [a for a in argvs if "push" in a]
     assert len(pushes) == 1
     argv = pushes[0]
-    assert argv[argv.index("push") + 1:] == [str(env.remote), "HEAD:refs/heads/feature/x"]
+    assert argv[argv.index("push") + 1:] == [str(env.remote), f"{approved}:refs/heads/feature/x"]
     assert "core.hooksPath=/dev/null" in argv
     for bad in ("--force", "-f", "--force-with-lease", "--mirror", "--delete"):
         assert bad not in argv
@@ -232,7 +321,7 @@ def test_reply_rate_limit_pauses(env):
     env.step()
     for _ in range(30):
         env.store.audit("reply", {"item": 0})
-    assert env.step().state == State.AWAITING_CI
+    assert env.step(now=time.time() + 200).state == State.AWAITING_CI
     assert env.store.get_flag("paused") == "limit:reply_per_day"
     assert env.gl.calls == []
 
@@ -240,7 +329,13 @@ def test_reply_rate_limit_pauses(env):
 def test_resume_after_crash_mid_delivery(env):
     env.approve()
     env.step()
-    assert env.step().state == State.DONE  # no pipeline -> proceeds
+    pushed = git(env.remote, "rev-parse", "refs/heads/feature/x")
+    # crash: process restarts and reloads the item from the store
+    env.item = env.store.get(env.item.id)
+    assert env.item.state == State.AWAITING_CI
+    assert env.step(now=time.time() + 200).state == State.DONE
+    env.item = env.store.get(env.item.id)
+    assert git(env.remote, "rev-parse", "refs/heads/feature/x") == pushed
     assert len(env.kinds("push")) == 1 and [c[0] for c in env.gl.calls] == ["reply", "resolve"]
 
 
@@ -249,7 +344,7 @@ def test_resume_after_crash_between_reply_and_resolve(env):
     env.step()
     env.gl.reply(1, 7, "d1", env.item.reply_text)  # reply landed, process died before resolve
     env.gl.calls.clear()
-    assert env.step().state == State.DONE
+    assert env.step(now=time.time() + 200).state == State.DONE
     assert [c[0] for c in env.gl.calls] == ["resolve"]
 
 
@@ -264,22 +359,18 @@ def test_resume_after_crash_between_push_and_state_save(env):
 
 
 def test_secret_in_commit_message_escalates_without_push(env):
-    env2 = env
-    (env2.wt / "x.txt").write_text("x\n")
-    wtm.commit(env2.wt, f"fix thing {TOKEN}")
-    env2.diff = wtm.diff_since(env2.wt, env2.base)[0]
-    env2.approve()
-    before = git(env2.remote, "rev-parse", "refs/heads/feature/x")
-    out = env2.step()
-    assert out.state == State.ESCALATED
-    assert git(env2.remote, "rev-parse", "refs/heads/feature/x") == before
-    assert all(TOKEN not in str(e) for e in env2.store.audit_log())
+    (env.wt / "x.txt").write_text("x\n")
+    wtm.commit(env.wt, f"fix thing {TOKEN}")
+    env.approve()
+    before = git(env.remote, "rev-parse", "refs/heads/feature/x")
+    assert env.step().state == State.ESCALATED
+    assert git(env.remote, "rev-parse", "refs/heads/feature/x") == before
+    assert all(TOKEN not in str(e) for e in env.store.audit_log())
 
 
 def test_secret_in_diff_escalates(env):
     (env.wt / "cfg.py").write_text(f"T = '{TOKEN}'\n")
     wtm.commit(env.wt, "add cfg")
-    env.diff = wtm.diff_since(env.wt, env.base)[0]
     env.approve()
     assert env.step().state == State.ESCALATED
     assert env.kinds("push") == []
@@ -335,7 +426,6 @@ def test_auth_error_propagates(env, monkeypatch):
 def test_binary_change_escalates(env):
     (env.wt / "blob.bin").write_bytes(bytes(range(256)))
     wtm.commit(env.wt, "add blob")
-    env.diff = wtm.diff_since(env.wt, env.base)[0]
     env.approve()
     assert env.step().state == State.ESCALATED
     assert env.kinds("push") == []
@@ -345,6 +435,55 @@ def test_binary_change_escalates(env):
 @pytest.mark.parametrize("empty", ["", None])
 def test_missing_token_blocks_push(env, empty):
     env.approve()
-    out = delivery.deliver_step(env.gl, env.store, env.item, env.cfg, env.wt, None, token_provider=lambda: empty)
+    out = env.step(token=lambda: empty)
     assert out.state == State.APPROVED and env.kinds("push") == []
     assert "GitLab token missing — run mr-agent setup" in env.kinds("error")[0]["error"]
+
+
+def test_approve_empty_reply_non_code_change_raises(env):
+    env.item.plan.kind = "question"
+    env.item.plan.draft_reply = ""
+    with pytest.raises(ValueError):
+        delivery.approve(env.store, env.item, None, env.wt)
+    assert env.item.state == State.AWAITING_APPROVAL
+
+
+def test_error_redacts_encoded_forms(env, monkeypatch):
+    import base64
+    env.approve()
+    enc = base64.b64encode(TOKEN.encode()).decode()
+
+    def boom(argv, *a, **kw):
+        raise subprocess.CalledProcessError(1, argv, stderr=f"leak {enc} and {TOKEN.encode().hex()}")
+
+    monkeypatch.setattr(delivery.subprocess, "run", boom)
+    env.step()
+    err = str(env.kinds("error")[0])
+    assert enc not in err and TOKEN.encode().hex() not in err
+
+
+def test_push_env_strips_git_trace(env, monkeypatch):
+    env.approve()
+    monkeypatch.setattr(env.gl, "git_env", lambda: {"GIT_TRACE": "1", "GIT_TRACE_CURL": "1",
+                                                     "GIT_CURL_VERBOSE": "1", "KEEP": "1"})
+    seen = {}
+    real = subprocess.run
+
+    def spy(argv, *a, **kw):
+        if "push" in argv:
+            seen.update(kw["env"])
+        return real(argv, *a, **kw)
+
+    monkeypatch.setattr(delivery.subprocess, "run", spy)
+    env.step()
+    assert seen.get("KEEP") == "1" and not any(k.startswith("GIT_TRACE") or k == "GIT_CURL_VERBOSE" for k in seen)
+
+
+def test_git_calls_disable_fsmonitor(env, monkeypatch):
+    env.approve()
+    argvs = []
+    real = subprocess.run
+    monkeypatch.setattr(delivery.subprocess, "run", lambda argv, *a, **kw: (
+        argvs.append(list(argv)) if kw.get("cwd") else None, real(argv, *a, **kw))[1])
+    env.step()
+    assert argvs and all("core.fsmonitor=false" in a for a in argvs)

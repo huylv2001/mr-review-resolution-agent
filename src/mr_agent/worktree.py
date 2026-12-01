@@ -86,6 +86,13 @@ def diff_since(wt: Path, base_sha: str) -> tuple[str, list[str], int]:
     return diff, files, lines
 
 
+def diff_range(wt: Path, base: str, sha: str) -> str:
+    """Commit-to-commit diff base..sha (never the working tree): what a push of `sha` adds on top of `base`."""
+    opts = ["-c", "core.quotepath=off", "-c", "core.fsmonitor=false", "diff", "--binary", "--no-renames",
+            "--no-ext-diff", "--no-textconv"]
+    return _git(wt, *opts, base, sha).stdout
+
+
 def commit(wt: Path, message: str) -> str:
     _git(wt, "add", "-A")
     _git(wt, *_NO_HOOKS, "commit", "-m", message)
