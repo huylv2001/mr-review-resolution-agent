@@ -14,7 +14,7 @@ decision, a state transition, a trust level or what is delivered.
 ## Goals, non-goals, anti-goals
 
 Goals
-- One core, three platforms (iOS, Android, web), chosen per project in config; off by default.
+- One core for **mobile first (iOS, then Android)**, web later, chosen per project in config; off by default.
 - The agent navigates on its own from the review comment, the plan and the changed files; no per-screen recipe.
 - Evidence (screenshots, the steps taken, a short description) stored locally and shown in `show`.
 - Reuses what exists: `AgentRunner`, budget/cost accounting, audit log, the guard and sandbox ideas.
@@ -105,19 +105,24 @@ example installs dependencies); the page itself is served from the URL in `app_i
 ### Driver (one per platform)
 A driver prepares a **dedicated device/session** (`mr-agent-<project>`; never the user's own), installs the built
 artifact, and exposes: `launch`, `screenshot`, `ui_tree` (text of the accessibility/DOM tree), `tap`
-(by element id or coordinates), `swipe`, `type_text`, `back`, `open_link`, `close`. Platform tooling: iOS
-`xcrun simctl` plus an input tool (see "Left to the builder"), Android `adb`/emulator, web Playwright
+(by element id or coordinates), `swipe`, `type_text`, `back`, `open_link`, `close`. **Mobile backend: Maestro** (checked on this machine: Maestro 2.11.0, Xcode 27.1, `adb`, `avdmanager` and the
+Android emulator are installed; `idb`/`AXe` are not, and `xcrun simctl` has no tap/swipe). Maestro drives both
+iOS simulators and Android emulators through one interface and ships an MCP server (`maestro mcp`, tools
+`inspect_screen`, `take_screenshot`, `run`, ...). mr-agent's own code handles what Maestro does not: building,
+creating/booting/erasing the dedicated device, installing the artifact, storing evidence. The agent talks to
+`maestro mcp` as an MCP server and a `can_use_tool` guard confines it (see Security). Web (later) uses Playwright
 (optional extra `[ui-web]`).
 
 ### Verifier agent
-`ui_verify/agent.py` runs one SDK call with **no built-in tools**; its only tools are the driver methods exposed
-through an in-process MCP server, plus `capture(label)`. Tool results return the UI-tree as text and the
+`ui_verify/agent.py` runs one SDK call with **no built-in tools**; its only tools are the driver's tools: for
+mobile the Maestro MCP tools `inspect_screen` and `take_screenshot` plus `run` limited to an allowlist of
+interaction commands; for web an in-process MCP server over Playwright. A `capture(label)` tool saves evidence. Tool results return the UI-tree as text and the
 screenshot as an image block (the installed `claude-agent-sdk` passes `{"type": "image", "data", "mimeType"}`
 blocks through MCP results; if a model or SDK version refuses images, the tool falls back to UI-tree text only).
 Screenshots are written by the driver, never by the model, to `~/.config/mr-agent/evidence/<item_id>/<commit_sha>/<n>-<label>.png`. The model gets the review
 comment, the plan, the changed files and the diff (all marked untrusted) and must return structured output:
 `reached` (bool), `screen` (short description), `captures` (labels), `notes`, `confidence`. The list of steps
-taken is **recorded by the driver layer** from the actual tool calls, not reported by the model. A `can_use_tool` guard allows only `mcp__ui__*`. Cost goes through `_agent_call`.
+taken is **recorded by the driver layer** from the actual tool calls, not reported by the model. A `can_use_tool` guard allows only those tools (see Security). Cost goes through `_agent_call`.
 
 ### Evidence storage
 New table `evidence(item_id, commit_sha, platform, status, dir, summary, steps, created_at)`, created with
@@ -152,12 +157,22 @@ exception that stops the pass, never a state change on the item.
 - Screen content (UI-tree text, page text) and screenshots are data. The prompt says so, and the output is only
   displayed, never fed back to the Resolution/Poteto agents or used in a reply.
 - The verifier cannot edit code, run shell commands or reach the repository.
+- **Maestro confinement (guard on the MCP tools).** Denied outright: `run_on_cloud`, `get_cloud_run_status`,
+  `describe_cloud_run`, `list_cloud_devices`, `open_maestro_viewer` (they upload the app/flows or open external
+  services). `run` is allowed only with a command list that parses as YAML and uses an allowlist: `tapOn`,
+  `longPressOn`, `swipe`, `scroll`, `scrollUntilVisible`, `inputText`, `eraseText`, `pressKey`, `back`,
+  `hideKeyboard`, `assertVisible`, `assertNotVisible`, `waitForAnimationToEnd`, `launchApp` (the configured
+  `app_id` only). Everything else is denied: notably `runScript`/`evalScript` (JavaScript with network access),
+  `runFlow`, `openLink`, `clearState`, `clearKeychain`, `addMedia`, `setLocation`, file-path arguments. Raw flow
+  file arguments are denied. The guard is covered by tests.
 
-## Phasing (my proposal)
-1. Core (config, evidence table, tools/MCP layer, agent, `show`, `ui-verify` command) with a fake driver, plus the
-   **web** driver (quickest end-to-end proof).
-2. **iOS** driver (the user's project).
-3. **Android** driver.
+## Phasing (revised: the user wants mobile)
+1. Core (config, evidence table, build copy and cache, agent, guard, `show`, `ui-verify` command) and the
+   **iOS** driver on Maestro, proved on the SeeNow project. Includes a short spike first: one scripted Maestro
+   session on a simulator (launch app, inspect, tap, screenshot) to confirm Maestro's iOS driver works with the
+   project's simulator and Xcode 27.
+2. **Android** driver (same Maestro backend; adds AVD/emulator handling and APK install).
+3. **Web** driver on Playwright (not committed; needs the login/backend question answered first).
 
 ## Testing
 Driver protocol contract tests against a scripted `FakeDriver` (a small screen graph); the verifier loop tested by
@@ -180,7 +195,10 @@ them; no code.
 Tool and prompt wording, the evidence file naming, how many captures to keep, the retry policy when a step fails.
 
 ## Open items (need a spike, not a decision)
-- **iOS input injection:** whether `xcrun simctl` alone can tap/swipe on the installed Xcode, or an extra tool
-  (idb, AXe) is required. Check before committing to the iOS driver; if an extra tool is needed it becomes an
-  optional prerequisite documented in the README.
+- **Resolved:** iOS input injection. `xcrun simctl` cannot tap/swipe; Maestro (installed, with its MCP server)
+  does, for iOS and Android. Maestro becomes a documented prerequisite for mobile verification.
+- Not yet verified: that `maestro mcp`'s `run` works against the project's simulator (only its tool list was
+  checked), and the exact YAML shape of its `commands` argument, which the guard must parse.
 - Whether the iOS build under the sandbox can resolve Swift packages/pods offline from the project's caches.
+- The user's existing simulator `SeeNow_iPhone_17_Pro` is in use; the verifier must create its own device and
+  never touch that one.
