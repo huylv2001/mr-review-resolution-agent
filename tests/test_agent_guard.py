@@ -155,6 +155,12 @@ DENY = [
     bash("gradle --settings-file x test"), bash("gradle --project-dir /tmp test"),
     bash("gradle --init test"), bash("./gradlew --project-d=/x test"), bash("mvn --file /x/pom.xml test"),
     bash("mvn --sett x test"),
+    # fix round 4: short-option bundles with attached values
+    bash("make -sC.."), bash("make -sf/tmp/rr6/x.mk"), bash("make -kC/tmp"),
+    bash("make -sE'pwn:;touch p' pwn"), bash("gradle -qp/tmp test"), bash("mvn -qf/tmp/pom.xml test"),
+    bash("make --f=evil.mk"), bash("make -sC src"), bash("make -kf x.mk"), bash("make -sI inc"),
+    bash("gradle -qc x test"), bash("./gradlew -qb x test"), bash("mvn -qs x test"), bash("./mvnw -gs x test"),
+    bash("mvn -gs/tmp/s.xml test"), bash("mvn -qsDx=1 test"), bash("gradle -qcDx x test"), bash("ls -l../x"), bash("cat -n~/x"), bash("pytest -qx/tmp"),
     # fix round 1: every path key is validated
     ("Grep", {"pattern": "x", "file_path": "src/a.py", "path": "/etc"}),
     ("Grep", {"pattern": "x", "path": "src", "file_path": "/etc/passwd"}),
@@ -171,7 +177,8 @@ ALLOW = [
     bash("git diff"), bash("git add -A && git commit -m x"), bash('git add -A && git commit -m "x"'),
     bash("git status"), bash("git log --oneline -5"), bash("git log --oneline -n 5"),
     bash("git show HEAD~1"), bash("git restore src/a.py"), bash("git stash"), bash("git rm src/a.py"),
-    bash("git mv src/a.py src/b.py"), bash("git ls-files"), bash("git log -m --oneline -3"),
+    bash("git mv src/a.py src/b.py"), bash("git ls-files"), bash("git log -m --oneline -3"), bash("make -j4 test"), bash("./gradlew test -q"), bash("make -sk test"), bash("mvn -DskipTests test"), bash("mvn -Dtest=FooTest test"),
+    bash("./gradlew test -Pci=true"), bash("mvn -q -Pfast test"), bash("gradle test -Dorg.gradle.caching=false"),
     bash("git rev-parse HEAD"), bash("git blame src/a.py"), bash("git --no-pager diff"),
     bash('git commit -m "/fix ../x"'), bash("git commit -m 'a\nb'"), bash("git commit -am 'fix'"),
     bash("git log --format='%H %s' -n 3"), bash("git add src"), bash("git add -u"),

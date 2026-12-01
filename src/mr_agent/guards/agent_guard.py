@@ -44,20 +44,41 @@ GIT_ALLOWED = {
 _JS_RUNNERS = {"npm", "yarn", "pnpm"}
 _SUBCOMMANDS = {"go": {"test", "build", "vet"}, "cargo": {"test", "build", "check"}, "swift": {"test", "build"}}
 # build tools: option prefixes that load scripts/settings/makefiles from elsewhere
-# name -> (banned long options, banned short-option prefixes)
-_GRADLE = (("--init-script", "--settings-file", "--project-dir"), ("-I",))
-_MVN = (("--settings", "--file"), ("-s",))
+# name -> (banned long options, banned short-option letters; a single-dash bundle containing any is denied)
+_GRADLE = (("--init-script", "--settings-file", "--project-dir", "--build-file"), "Icpb")
+_MVN = (("--settings", "--file", "--global-settings"), "sf")  # mvn -gs is covered by its "s"
 _BUILD_BAD = {
     "gradle": _GRADLE, "./gradlew": _GRADLE, "mvn": _MVN, "./mvnw": _MVN,
-    "make": (("--eval", "--file", "--makefile", "--directory"), ("-f", "-C", "-E")),
+    "make": (("--eval", "--file", "--makefile", "--directory", "--include-dir"), "CfIE"),
 }
 _GIT_BAD_LONG = ("--output", "--ext-diff", "--textconv")
 
 
-def _long_opt_matches(arg: str, banned: str) -> bool:
-    """True if `arg` is `banned` or an abbreviation of it (tools accept unambiguous prefixes)."""
+def _long_opt_matches(arg: str, banned: str, min_len: int = 4) -> bool:
+    """True if `arg` is `banned` or an abbreviation of it (tools accept unambiguous prefixes).
+
+    Build tools take `--f` for `--file`, so they pass min_len=3; git rejects ambiguous prefixes.
+    """
     name = arg.split("=", 1)[0]
-    return name.startswith("--") and len(name) >= 4 and banned.startswith(name)
+    return name.startswith("--") and len(name) >= min_len and banned.startswith(name)
+
+
+def _bad_short_letters(base: str, arg: str, banned: str) -> bool:
+    """True if a single-dash option (bundle) sets any banned letter, e.g. `make -sC..`.
+
+    gradle/mvn `-D`/`-P` take the rest of the word as a value (`-DskipTests`), so scanning stops there.
+    """
+    if not arg.startswith("-") or arg.startswith("--"):
+        return False
+    letters = arg[1:]
+    if base != "make":
+        letters = re.split(r"[DP]", letters, maxsplit=1)[0]
+    return any(ch in banned for ch in letters)
+
+
+def _short_bundle(arg: str) -> str | None:
+    """Letters of a single-dash option bundle such as `-sC..` (None for `-x`, `--long`, `-`)."""
+    return arg[1:] if arg.startswith("-") and not arg.startswith("--") and len(arg) > 2 else None
 _ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _DOT_GLOB = re.compile(r"(^|/)\.[^/]*[*?\[]")
 _WRITERS = {"cp", "mv", "rm", "mkdir", "touch"}
@@ -274,7 +295,7 @@ def _check_program(base: str, args: list[str], bases: list[Path], root: Path) ->
         raise _Deny("xcodebuild -exportArchive is not allowed")
     elif base in _BUILD_BAD:
         longs, shorts = _BUILD_BAD[base]
-        if any(a.startswith(shorts) or any(_long_opt_matches(a, b) for b in longs) for a in args):
+        if any(_bad_short_letters(base, a, shorts) or any(_long_opt_matches(a, b, 3) for b in longs) for a in args):
             raise _Deny(f"{base} option loading external files is not allowed")
     elif base == "git":
         _check_git(args)
@@ -312,6 +333,9 @@ def _check_segment(words: list[str], bases: list[Path], root: Path) -> list[Path
             continue
         if git_commit and a.startswith(("-m", "--message=")):
             continue
+        bundle = _short_bundle(a)
+        if bundle is not None and any(s in bundle for s in ("/", "..", "~", "'", '"')):
+            raise _Deny(f"option bundle with an attached path or quote is not allowed: {a!r}")
         values = [a]
         if "=" in a:
             values.append(a.split("=", 1)[1])
