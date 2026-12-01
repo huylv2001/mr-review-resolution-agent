@@ -36,14 +36,16 @@ def _mr_key(item: WorkItem) -> str:
 
 
 def approve(store: Store, item: WorkItem, reply_text: str | None, wt: Path) -> WorkItem:
-    """Record what the human approved: the final reply and the exact commits (HEAD of the worktree).
+    """Record what the human approved: the final reply and the item's own validated commit.
 
     `reply_text` None keeps the draft. The diff hash covers base_sha..approved_sha, commit to commit."""
     draft = finalize_reply(item.plan.draft_reply if item.plan else "")
     final = draft if reply_text is None else finalize_reply(reply_text)
     if not final.removesuffix(SIGNATURE).strip() and (item.plan is None or item.plan.kind != "code_change"):
         raise ValueError("cannot approve an empty reply for a non code_change item")
-    item.approved_sha = _git(wt, "rev-parse", "HEAD").strip()
+    if not item.commit_sha or not _is_ancestor(wt, item.commit_sha, "HEAD"):
+        raise ValueError("item has no validated commit in the worktree history")
+    item.approved_sha = item.commit_sha  # the item's own commit, never HEAD (it may carry another item's commits)
     item.diff_hash = sha256(wtm.diff_range(wt, item.base_sha, item.approved_sha))
     item.reply_text = final
     item.reply_hash = sha256(final)
@@ -94,9 +96,9 @@ def _scan_commits(wt: Path, base: str, sha: str, secrets: list[str]) -> list[str
 
 def _redact(msg: str, secrets: list[str]) -> str:
     for secret in secrets:
-        if len(secret) >= MIN_SECRET_LEN:
-            for form in secret_forms(secret).values():
-                msg = msg.replace(form, "[redacted]")
+        forms = secret_forms(secret).values() if len(secret) >= MIN_SECRET_LEN else [secret]
+        for form in forms:
+            msg = msg.replace(form, "[redacted]")
     return msg
 
 
@@ -219,7 +221,10 @@ def _ci_step(gl, store, item, cfg, now, secrets) -> WorkItem:
         return _escalate(store, item, ["CI needs manual action"])
     if status is None:  # the pipeline may simply not exist yet right after the push
         pushed = _push_audited(store, item)
-        if pushed and (time.time() if now is None else now) - pushed["ts"] < NO_PIPELINE_GRACE_S:
+        if pushed is None:  # fail closed: start the grace period now instead of trusting a missing pipeline
+            store.audit("push", {"item": item.id, "branch": None, "sha": item.commit_sha, "recovered": True})
+            return item
+        if (time.time() if now is None else now) - pushed["ts"] < NO_PIPELINE_GRACE_S:
             return item
     elif status not in ("success", "skipped"):
         return item  # running / pending / anything unfinished: wait

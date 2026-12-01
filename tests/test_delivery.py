@@ -48,6 +48,11 @@ class Env:
         s.save(item)
         return item
 
+    def bless(self):
+        """Treat the current HEAD as the item's validated commit (after the test added more commits)."""
+        self.item.commit_sha = git(self.wt, "rev-parse", "HEAD")
+        self.store.save(self.item)
+
     def approve(self, reply=None):
         self.item = delivery.approve(self.store, self.item, reply, self.wt)
         return self.item
@@ -181,6 +186,7 @@ def test_secret_added_then_removed_in_later_commit_escalates(env):
     wtm.commit(env.wt, "add tmp")
     (env.wt / "tmp.txt").unlink()
     wtm.commit(env.wt, "remove tmp")
+    env.bless()
     env.approve()
     assert env.step().state == State.ESCALATED
     assert env.kinds("push") == []
@@ -192,6 +198,7 @@ def test_secret_in_commit_identity_escalates(env):
     envv = {**os.environ, "GIT_AUTHOR_NAME": TOKEN, "GIT_AUTHOR_EMAIL": "a@example.com",
             "GIT_COMMITTER_NAME": "C", "GIT_COMMITTER_EMAIL": "c@example.com"}
     subprocess.run(["git", "commit", "-q", "-m", "ident"], cwd=env.wt, env=envv, check=True)
+    env.bless()
     env.approve()
     assert env.step().state == State.ESCALATED
     assert env.kinds("push") == []
@@ -203,6 +210,7 @@ def test_merge_commit_escalates(env):
     wtm.commit(env.wt, "side")
     git(env.wt, "checkout", "-q", "mr-agent/1-7")
     git(env.wt, "merge", "--no-ff", "-m", "merge side", "side")
+    env.bless()
     env.approve()
     assert env.step().state == State.ESCALATED
     assert env.kinds("push") == []
@@ -361,6 +369,7 @@ def test_resume_after_crash_between_push_and_state_save(env):
 def test_secret_in_commit_message_escalates_without_push(env):
     (env.wt / "x.txt").write_text("x\n")
     wtm.commit(env.wt, f"fix thing {TOKEN}")
+    env.bless()
     env.approve()
     before = git(env.remote, "rev-parse", "refs/heads/feature/x")
     assert env.step().state == State.ESCALATED
@@ -371,6 +380,7 @@ def test_secret_in_commit_message_escalates_without_push(env):
 def test_secret_in_diff_escalates(env):
     (env.wt / "cfg.py").write_text(f"T = '{TOKEN}'\n")
     wtm.commit(env.wt, "add cfg")
+    env.bless()
     env.approve()
     assert env.step().state == State.ESCALATED
     assert env.kinds("push") == []
@@ -426,6 +436,7 @@ def test_auth_error_propagates(env, monkeypatch):
 def test_binary_change_escalates(env):
     (env.wt / "blob.bin").write_bytes(bytes(range(256)))
     wtm.commit(env.wt, "add blob")
+    env.bless()
     env.approve()
     assert env.step().state == State.ESCALATED
     assert env.kinds("push") == []
@@ -487,3 +498,52 @@ def test_git_calls_disable_fsmonitor(env, monkeypatch):
         argvs.append(list(argv)) if kw.get("cwd") else None, real(argv, *a, **kw))[1])
     env.step()
     assert argvs and all("core.fsmonitor=false" in a for a in argvs)
+
+
+def test_approve_binds_to_item_commit_not_head(env):
+    own = env.item.commit_sha
+    (env.wt / "other.txt").write_text("someone else's stacked commit\n")
+    wtm.commit(env.wt, "other item")
+    item = env.approve()
+    assert item.approved_sha == own != git(env.wt, "rev-parse", "HEAD")
+    assert env.step().state == State.AWAITING_CI
+    assert git(env.remote, "rev-parse", "refs/heads/feature/x") == own
+
+
+def test_approve_requires_commit_sha(env):
+    env.item.commit_sha = None
+    with pytest.raises(ValueError):
+        delivery.approve(env.store, env.item, None, env.wt)
+    assert env.item.state == State.AWAITING_APPROVAL
+
+
+def test_approve_rejects_commit_not_in_head_history(env):
+    git(env.wt, "checkout", "-q", "-b", "side", env.base)
+    (env.wt / "s.txt").write_text("s\n")
+    stray = wtm.commit(env.wt, "stray")
+    git(env.wt, "checkout", "-q", "mr-agent/1-7")
+    env.item.commit_sha = stray
+    with pytest.raises(ValueError):
+        delivery.approve(env.store, env.item, None, env.wt)
+    assert env.item.state == State.AWAITING_APPROVAL
+
+
+def test_no_pipeline_without_push_audit_fails_closed(env):
+    env.approve()
+    env.store.transition(env.item, State.DELIVERED, "x")
+    env.store.transition(env.item, State.AWAITING_CI, "x")  # no push audit exists
+    assert env.step(now=time.time() + 10_000).state == State.AWAITING_CI
+    assert env.gl.calls == []
+    assert [e["recovered"] for e in env.kinds("push")] == [True]
+    assert env.step(now=time.time() + 200).state == State.DONE
+
+
+def test_error_redacts_short_secret_literal(env, monkeypatch):
+    env.approve()
+
+    def boom(argv, *a, **kw):
+        raise subprocess.CalledProcessError(1, argv, stderr="bad credentials abc12")
+
+    monkeypatch.setattr(delivery.subprocess, "run", boom)
+    env.step(token=lambda: "abc12")
+    assert "abc12" not in str(env.kinds("error")[0])
