@@ -7,7 +7,7 @@ from dataclasses import asdict
 from datetime import date
 from pathlib import Path
 
-from .models import ALLOWED, Category, Decision, Plan, State, ValidationReport, WorkItem
+from .models import ALLOWED, Category, Decision, Evidence, Plan, State, ValidationReport, WorkItem
 
 
 class InvalidTransition(Exception):
@@ -32,6 +32,11 @@ CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit
 BEGIN SELECT RAISE(ABORT, 'audit is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit
 BEGIN SELECT RAISE(ABORT, 'audit is append-only'); END;
+CREATE TABLE IF NOT EXISTS evidence (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, tip_sha TEXT NOT NULL, platform TEXT NOT NULL,
+  status TEXT NOT NULL, dir TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '',
+  steps TEXT NOT NULL DEFAULT '[]', pid INTEGER, started_at REAL NOT NULL, created_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS flags (name TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS cost (day TEXT PRIMARY KEY, usd REAL NOT NULL);
 """
@@ -148,6 +153,54 @@ class Store:
     def count_events(self, kind: str, since_s: int) -> int:
         return self.conn.execute("SELECT COUNT(*) FROM audit WHERE kind=? AND ts>=?",
                                  (kind, time.time() - since_s)).fetchone()[0]
+
+    # --- UI verifier evidence ---
+
+    @staticmethod
+    def _evidence(r: sqlite3.Row) -> Evidence:
+        return Evidence(id=r["id"], item_id=r["item_id"], tip_sha=r["tip_sha"], platform=r["platform"],
+                        status=r["status"], dir=r["dir"], summary=r["summary"], steps=json.loads(r["steps"]),
+                        pid=r["pid"], started_at=r["started_at"], created_at=r["created_at"])
+
+    def evidence_start(self, item_id: int, tip_sha: str, platform: str, pid: int, now: float) -> int:
+        cur = self.conn.execute(
+            "INSERT INTO evidence (item_id, tip_sha, platform, status, pid, started_at, created_at)"
+            " VALUES (?,?,?,?,?,?,?)", (item_id, tip_sha, platform, "running", pid, now, now))
+        self.conn.commit()
+        return cur.lastrowid
+
+    def evidence_finish(self, evidence_id: int, status: str, dir: str, summary: str, steps: list[str]) -> None:
+        self.conn.execute("UPDATE evidence SET status=?, dir=?, summary=?, steps=?, pid=NULL WHERE id=?",
+                          (status, dir, summary, json.dumps(steps), evidence_id))
+        self.conn.commit()
+
+    def evidence_for_item(self, item_id: int) -> list[Evidence]:
+        rows = self.conn.execute("SELECT * FROM evidence WHERE item_id=? ORDER BY id DESC", (item_id,)).fetchall()
+        return [self._evidence(r) for r in rows]
+
+    def evidence_running(self) -> list[Evidence]:
+        rows = self.conn.execute("SELECT * FROM evidence WHERE status='running' ORDER BY id").fetchall()
+        return [self._evidence(r) for r in rows]
+
+    def evidence_reap(self, is_alive) -> list[int]:
+        """Mark `running` rows whose process is gone as `error: interrupted`; return their ids."""
+        dead = [e.id for e in self.evidence_running() if e.pid is None or not is_alive(e.pid)]
+        for eid in dead:
+            self.evidence_finish(eid, "error", "", "interrupted", [])
+        return dead
+
+    def evidence_dirs_for_items(self, item_ids: list[int]) -> list[str]:
+        if not item_ids:
+            return []
+        marks = ",".join("?" * len(item_ids))
+        rows = self.conn.execute(f"SELECT DISTINCT dir FROM evidence WHERE item_id IN ({marks}) AND dir != ''",
+                                 item_ids).fetchall()
+        return [r["dir"] for r in rows]
+
+    def evidence_forget(self, item_ids: list[int]) -> None:
+        if item_ids:
+            self.conn.execute(f"DELETE FROM evidence WHERE item_id IN ({','.join('?' * len(item_ids))})", item_ids)
+            self.conn.commit()
 
     def add_cost(self, usd: float) -> None:
         self.conn.execute("INSERT INTO cost (day, usd) VALUES (?,?)"

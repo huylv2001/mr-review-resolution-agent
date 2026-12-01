@@ -129,6 +129,22 @@ class Decision:
 
 
 @dataclass
+class Evidence:
+    """One UI-verification result of one item on one built tip (see store.evidence_*)."""
+    id: int
+    item_id: int
+    tip_sha: str
+    platform: str
+    status: str  # running | ok | not_reached | unavailable | error
+    dir: str
+    summary: str
+    steps: list[str]
+    pid: int | None
+    started_at: float
+    created_at: float
+
+
+@dataclass
 class WorkItem:
     id: int
     project_id: int

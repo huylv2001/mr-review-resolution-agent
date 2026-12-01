@@ -127,3 +127,50 @@ def test_migrates_old_schema_without_approved_sha(home):
     c.commit()
     c.close()
     assert Store(path).get(1).approved_sha is None
+
+
+# --- evidence (UI verifier) ---
+
+SHA = "a" * 40
+
+
+def test_evidence_start_finish_roundtrip(store):
+    eid = store.evidence_start(item_id=3, tip_sha=SHA, platform="ios", pid=4242, now=1000.0)
+    [row] = store.evidence_for_item(3)
+    assert (row.id, row.status, row.pid, row.tip_sha, row.platform, row.started_at) == (eid, "running", 4242, SHA, "ios", 1000.0)
+    store.evidence_finish(eid, "ok", "/tmp/ev/3", "reached the badge", ["inspect_screen", "run"])
+    [row] = store.evidence_for_item(3)
+    assert (row.status, row.dir, row.summary, row.steps) == ("ok", "/tmp/ev/3", "reached the badge", ["inspect_screen", "run"])
+
+
+def test_evidence_for_item_is_newest_first_and_scoped(store):
+    a = store.evidence_start(1, SHA, "ios", 1, 1.0)
+    b = store.evidence_start(1, "b" * 40, "ios", 1, 2.0)
+    store.evidence_start(2, SHA, "ios", 1, 3.0)
+    assert [e.id for e in store.evidence_for_item(1)] == [b, a]
+
+
+def test_evidence_running_lists_only_running_rows(store):
+    a = store.evidence_start(1, SHA, "ios", 11, 1.0)
+    b = store.evidence_start(2, SHA, "ios", 12, 2.0)
+    store.evidence_finish(b, "ok", "", "", [])
+    assert [e.id for e in store.evidence_running()] == [a]
+
+
+def test_evidence_reap_marks_dead_running_rows_only(store):
+    dead = store.evidence_start(1, SHA, "ios", 111, 1.0)
+    alive = store.evidence_start(2, SHA, "ios", 222, 2.0)
+    assert store.evidence_reap(lambda pid: pid == 222) == [dead]
+    [row] = store.evidence_for_item(1)
+    assert (row.status, row.summary) == ("error", "interrupted")
+    assert store.evidence_for_item(2)[0].status == "running" and alive
+
+
+def test_evidence_dirs_and_forget(store):
+    a = store.evidence_start(1, SHA, "ios", 1, 1.0)
+    store.evidence_finish(a, "ok", "/tmp/ev/1", "", [])
+    b = store.evidence_start(2, SHA, "ios", 1, 2.0)
+    store.evidence_finish(b, "ok", "/tmp/ev/2", "", [])
+    assert store.evidence_dirs_for_items([1]) == ["/tmp/ev/1"]
+    store.evidence_forget([1])
+    assert store.evidence_for_item(1) == [] and len(store.evidence_for_item(2)) == 1
