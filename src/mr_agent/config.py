@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 import tomllib
 from dataclasses import asdict, dataclass, field, fields
@@ -90,6 +91,29 @@ class Config:
     limits: Limits = field(default_factory=Limits)
     trusted_reviewers: list[str] = field(default_factory=list)
     only_own_mrs: bool = True
+    # Models per role; empty = use `model`. `retry` is used from the second attempt of an implementation, so with only
+    # `implement_model` set a retry falls back to the (stronger) general model.
+    plan_model: str = ""
+    implement_model: str = ""
+    review_model: str = ""
+    retry_model: str = ""
+    # Comments that never become items (they cost nothing): usernames, and case-insensitive regexes on the note body.
+    ignore_authors: list[str] = field(default_factory=list)
+    skip_patterns: list[str] = field(default_factory=list)
+
+    _ROLES = ("plan", "implement", "review", "retry")
+
+    def model_for(self, role: str) -> str:
+        if role not in self._ROLES:
+            raise ValueError(f"unknown model role {role!r} (one of {', '.join(self._ROLES)})")
+        return getattr(self, f"{role}_model") or self.model
+
+    def validate(self) -> None:
+        for pattern in self.skip_patterns:
+            try:
+                re.compile(pattern)
+            except re.error as e:
+                raise ValueError(f"skip_patterns: {pattern!r} is not a valid regular expression ({e})") from e
     auto_rebase: bool = False  # rebase an idle MR that GitLab says needs it (through GitLab's rebase API)
     owner_username: str | None = None  # whose MRs to work on when the token is a bot's (I7)
 
@@ -140,4 +164,6 @@ def load() -> Config | None:
     d["projects"] = {int(k): _project(int(k), v) for k, v in d.get("projects", {}).items()}
     d["policy"] = PolicyConfig(**_known(PolicyConfig, d.get("policy", {}), "policy."))
     d["limits"] = Limits(**_known(Limits, d.get("limits", {}), "limits."))
-    return Config(**d)
+    cfg = Config(**d)
+    cfg.validate()
+    return cfg

@@ -6,6 +6,7 @@ from mr_agent.models import State, User
 from mr_agent.store import Store
 
 REV = User(2, "rev")
+ME = User(1, "me")
 
 
 @pytest.fixture
@@ -180,3 +181,43 @@ def test_owner_username_unknown_raises(fake_gl, store, cfg):
     cfg.owner_username = "nobody"
     with pytest.raises(OwnerNotFound):
         collect(fake_gl, store, cfg, User(9, "project_bot", bot=True))
+
+
+# --- comment filters (cost control) ---
+
+def _filtered(store):
+    return [e for e in store.audit_log() if e["kind"] == "filtered_comment"]
+
+
+def test_ignore_authors_creates_no_item(fake_gl, store, cfg):
+    cfg.ignore_authors = ["rev"]
+    assert collect(fake_gl, store, cfg, fake_gl.current_user()) == [] and store.list() == []
+    [e] = _filtered(store)
+    assert e["reason"] == "author rev is ignored"
+
+
+def test_skip_patterns_match_case_insensitively_in_the_body(fake_gl, store, cfg):
+    cfg.skip_patterns = ["handle none"]  # the fixture comment is "Please handle None inputs."
+    assert collect(fake_gl, store, cfg, fake_gl.current_user()) == []
+    assert "skip_patterns" in _filtered(store)[0]["reason"]
+
+
+def test_a_filtered_comment_is_audited_once_not_every_pass(fake_gl, store, cfg):
+    cfg.ignore_authors = ["rev"]
+    collect(fake_gl, store, cfg, fake_gl.current_user())
+    collect(fake_gl, store, cfg, fake_gl.current_user())
+    assert len(_filtered(store)) == 1
+
+
+def test_a_comment_that_matches_nothing_still_creates_an_item(fake_gl, store, cfg):
+    cfg.ignore_authors = ["someone_else"]
+    cfg.skip_patterns = ["^never$"]
+    assert len(collect(fake_gl, store, cfg, fake_gl.current_user())) == 1 and _filtered(store) == []
+
+
+def test_filters_apply_before_the_trust_lookup(fake_gl, store, cfg, monkeypatch):
+    cfg.ignore_authors = sorted({n.author.username for d in fake_gl._discussions for n in d.notes})  # every author
+    calls = []
+    monkeypatch.setattr(fake_gl, "access_level", lambda *a: calls.append(a) or 0)
+    assert collect(fake_gl, store, cfg, fake_gl.current_user()) == []
+    assert calls == []  # not one permission lookup was spent on a filtered note

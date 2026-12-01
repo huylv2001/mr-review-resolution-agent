@@ -849,3 +849,23 @@ def test_a_failing_evidence_purge_does_not_abort_the_pass(orch, monkeypatch):
     assert calls, "the purge must have been attempted"
     assert orch.item("d1").state == State.AWAITING_APPROVAL and orch.item("d1").id != item.id  # the pass went on
     assert any(e["kind"] == "error" and "evidence purge" in e["error"] for e in orch.store.audit_log())
+
+
+# --- cost log and role models in a real pass ---
+
+def test_every_agent_call_is_recorded_with_role_model_and_cost(make_orch):
+    o = make_orch(plan_model="planner", implement_model="cheap")
+    o.run_once()
+    item = o.item("d1")
+    rows = o.store.calls_since(0)
+    assert [(r["role"], r["model"], r["item_id"], r["ok"]) for r in rows] == [
+        ("plan", "planner", item.id, True), ("implement", "cheap", item.id, True)]
+    assert all(r["usd"] == pytest.approx(0.1) for r in rows)
+    assert [c[2].model for c in o.runner.calls if c[0] in ("resolve", "implement")] == ["planner", "cheap"]
+
+
+def test_a_failed_agent_call_is_recorded_as_charged_in_full(make_orch):
+    o = make_orch(runner=FakeRunner(fail=("resolve",)))
+    o.run_once()
+    [row] = o.store.calls_since(0)
+    assert row["role"] == "plan" and row["ok"] is False and row["usd"] == pytest.approx(o.cfg.limits.usd_per_call)

@@ -313,3 +313,37 @@ def test_unfingerprintable_counts_as_modified(tmp_path, monkeypatch):
     s = "unfingerprintable: nested repo"
     out = _run_tester(tmp_path, monkeypatch, DispatchingRunner(), [s, s])
     assert out["tester_modified"] is True
+
+
+# --- models per role ---
+
+def test_plan_uses_the_plan_model():
+    cfg = Config(gitlab_url="u", model="general", plan_model="planner")
+    r = FakeRunner({**PLAN_DICT}, 0.1)
+    run(resolve_comment(r, MR, disc("x"), "ctx", None, cfg, 1.0))
+    assert r.calls[0][1].model == "planner"
+
+
+def test_implement_uses_the_implement_model_and_the_tester_the_review_model(tmp_path):
+    cfg = Config(gitlab_url="u", model="general", implement_model="cheap", review_model="careful")
+    r = FakeRunner({"reviewer_verdict": "resolves", "reviewer_notes": "ok"}, 0.1)
+    run(implement(r, tmp_path, PLAN, "c", cfg, 1.0))
+    opts = r.calls[0][1]
+    assert opts.model == "cheap"
+    assert opts.agents["coder"].model == "cheap" and opts.agents["tester_reviewer"].model == "careful"
+
+
+def test_a_retry_attempt_uses_the_retry_model(tmp_path):
+    cfg = Config(gitlab_url="u", model="general", implement_model="cheap", retry_model="strong")
+    r = FakeRunner({"reviewer_verdict": "resolves", "reviewer_notes": "ok"}, 0.1)
+    run(implement(r, tmp_path, PLAN, "c", cfg, 1.0, attempt=1))
+    opts = r.calls[0][1]
+    assert opts.model == "strong" and opts.agents["coder"].model == "strong"
+    assert opts.agents["tester_reviewer"].model == "general"
+
+
+def test_every_role_falls_back_to_the_general_model_by_default(tmp_path):
+    r = FakeRunner({"reviewer_verdict": "resolves", "reviewer_notes": "ok"}, 0.1)
+    run(implement(r, tmp_path, PLAN, "c", CFG, 1.0))
+    opts = r.calls[0][1]
+    assert {opts.model, opts.agents["coder"].model, opts.agents["tester_reviewer"].model} == {CFG.model}

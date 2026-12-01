@@ -54,7 +54,7 @@ async def resolve_comment(
             env=agent_env_overlay(),
             max_turns=cfg.max_turns,
             max_budget_usd=budget_usd,
-            model=cfg.model,
+            model=cfg.model_for("plan"),
             output_format={"type": "json_schema", "schema": PLAN_SCHEMA},
         )
         out, cost = await runner.run(prompt, options)

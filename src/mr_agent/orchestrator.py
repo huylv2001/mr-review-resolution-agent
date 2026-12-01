@@ -135,23 +135,31 @@ class _AgentError(Exception):
     """An agent call raised; the original exception is the __cause__."""
 
 
-async def _agent_call(ctx, call: Callable[[float], Awaitable[tuple]]):
+async def _agent_call(ctx, call: Callable[[float], Awaitable[tuple]], role: str = "agent", model: str = "",
+                      item: WorkItem | None = None):
     """Run one agent call with today's remaining budget and record its cost.
 
     If the call raises or is cancelled (thread timeout) its real cost is unknown: charge the whole budget it was
     allowed (max_budget_usd), so the daily limit can never be overrun by failed calls. SandboxUnavailable is raised
     before any model call, so it costs nothing (`run` checks it at startup anyway)."""
     budget = _budget(ctx)
+
+    def log(usd: float, ok: bool) -> None:
+        ctx.store.record_call(item.id if item else None, item.project_id if item else None,
+                              item.mr_iid if item else None, role, model, usd, ok)
+
     try:
         out, cost = await call(budget)
     except SandboxUnavailable as e:
         raise _AgentError() from e
     except BaseException as e:
         ctx.store.add_cost(budget)
+        log(budget, False)
         if isinstance(e, Exception):
             raise _AgentError() from e
         raise
     ctx.store.add_cost(cost)
+    log(cost, True)
     return out
 
 
@@ -210,7 +218,8 @@ def _trusted_view(ctx, mr, discussion: Discussion) -> Discussion:
 async def _plan(ctx, mr, wt, item, discussion) -> None:
     context = _code_context(wt, discussion)
     plan = await _agent_call(ctx, lambda budget: resolve_comment(
-        ctx.runner, mr, discussion, context, item.guidance, ctx.cfg, budget, wt=wt))
+        ctx.runner, mr, discussion, context, item.guidance, ctx.cfg, budget, wt=wt),
+        role="plan", model=ctx.cfg.model_for("plan"), item=item)
     if plan is None:
         _escalate(ctx, item, "resolution agent returned no plan")
         return
@@ -235,8 +244,10 @@ def _reply_only(ctx, project, wt, item) -> None:
 
 
 async def _implement_and_validate(ctx, project, wt, item, discussion) -> None:
+    role = "retry" if item.attempts >= 1 else "implement"
     out = await _agent_call(ctx, lambda budget: implement(
-        ctx.runner, wt, item.plan, render_comment(discussion), ctx.cfg, budget))
+        ctx.runner, wt, item.plan, render_comment(discussion), ctx.cfg, budget, attempt=item.attempts),
+        role="implement", model=ctx.cfg.model_for(role), item=item)
     ctx.store.transition(item, State.VALIDATING, "implemented")
     try:
         checks = run_checks(wt, project, ctx.cfg.thread_timeout_s)

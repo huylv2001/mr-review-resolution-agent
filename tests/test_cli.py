@@ -749,3 +749,38 @@ def test_ui_verify_turns_sigterm_into_an_interrupt_so_cleanup_runs(home, monkeyp
             handler(signal.SIGTERM, None)
     finally:
         signal.signal(signal.SIGTERM, before)
+
+
+# --- mr-agent cost ---
+
+def _calls(store):
+    store.record_call(1, 1, 7, "plan", "sonnet", 0.40, True)
+    store.record_call(1, 1, 7, "implement", "haiku", 0.20, True)
+    store.record_call(2, 1, 8, "plan", "sonnet", 0.50, True)
+    store.record_call(2, 1, 8, "implement", "sonnet", 5.00, False)
+
+
+def test_cost_summarises_by_role_model_and_item(home):
+    store = Store(home / "state.db")
+    _calls(store)
+    store.add_cost(6.1)
+    r = invoke("cost")
+    assert r.exit_code == 0, r.output
+    out = r.output
+    assert "4 agent calls" in out and "$6.10" in out
+    assert "plan" in out and "implement" in out and "sonnet" in out and "haiku" in out
+    assert "failed" in out.lower() and "$5.00" in out
+    assert "item 2" in out and "!8" in out  # the most expensive item first
+
+
+def test_cost_with_nothing_recorded_says_so(home):
+    r = invoke("cost")
+    assert r.exit_code == 0 and "No agent calls" in r.output
+
+
+def test_cost_days_option_limits_the_window(home):
+    store = Store(home / "state.db")
+    store.record_call(1, 1, 7, "plan", "sonnet", 9.0, True, now=1.0)  # long ago
+    store.record_call(1, 1, 7, "plan", "sonnet", 0.3, True)
+    r = invoke("cost", "--days", "1")
+    assert "1 agent calls" in r.output and "$0.30" in r.output and "$9.00" not in r.output

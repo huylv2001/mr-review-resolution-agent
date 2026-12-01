@@ -415,3 +415,42 @@ def ui_verify(
 
 
 app.command("verify-ui", hidden=True)(ui_verify)
+
+
+# --- cost ---
+
+@app.command()
+def cost(days: float = typer.Option(1.0, "--days", help="Look back this many days (default 1).")) -> None:
+    """Show where the agent's money went: by role, by model, by item, and what failed calls were charged."""
+    store = open_store()
+    calls = store.calls_since(time.time() - days * 86400)
+    if not calls:
+        typer.echo(f"No agent calls recorded in the last {days:g} day(s).")
+        return
+    total = sum(c["usd"] for c in calls)
+    typer.echo(f"Last {days:g} day(s): {len(calls)} agent calls, ${total:.2f}")
+
+    def table(title: str, key) -> None:
+        groups: dict[str, list[float]] = {}
+        for c in calls:
+            groups.setdefault(key(c), []).append(c["usd"])
+        typer.echo(f"\n{title}:")
+        for name, usd in sorted(groups.items(), key=lambda kv: -sum(kv[1])):
+            typer.echo(f"  {name:<14} {len(usd):>3} calls  ${sum(usd):>7.2f}  (avg ${sum(usd) / len(usd):.2f})")
+
+    table("By role", lambda c: c["role"])
+    table("By model", lambda c: c["model"] or "-")
+    failed = [c for c in calls if not c["ok"]]
+    if failed:
+        typer.echo(f"\nFailed calls (charged their whole budget): {len(failed)}, ${sum(c['usd'] for c in failed):.2f}")
+    items: dict[int, list] = {}
+    for c in calls:
+        if c["item_id"] is not None:
+            items.setdefault(c["item_id"], []).append(c)
+    if items:
+        typer.echo("\nMost expensive items:")
+        for item_id, cs in sorted(items.items(), key=lambda kv: -sum(c["usd"] for c in kv[1]))[:5]:
+            typer.echo(f"  item {item_id}  !{cs[0]['mr_iid']}  ${sum(c['usd'] for c in cs):.2f}  ({len(cs)} calls)")
+    cfg = config.load()
+    if cfg is not None:
+        typer.echo(f"\nToday against the daily limit: ${store.cost_today():.2f} of ${cfg.limits.usd_per_day:.2f}")

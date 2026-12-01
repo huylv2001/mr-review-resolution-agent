@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 
 from .config import Config
@@ -22,6 +23,23 @@ def _is_trusted(gl: GitLabClient, cfg: Config, project_id: int, note: Note) -> b
         return False
     return (note.author.username in cfg.trusted_reviewers
             or gl.access_level(project_id, note.author.id) >= TRUSTED_ACCESS_LEVEL)
+
+
+def _filter_reason(cfg: Config, note: Note) -> str | None:
+    """Why this note must never become an item (cost control), or None. Costs no API call."""
+    if note.author.username in cfg.ignore_authors:
+        return f"author {note.author.username} is ignored"
+    for pattern in cfg.skip_patterns:
+        if re.search(pattern, note.body or "", re.IGNORECASE):
+            return f"skip_patterns matched {pattern!r}"
+    return None
+
+
+def _audit_filtered(store, mr, d: Discussion, note: Note, reason: str) -> None:
+    if any(e["kind"] == "filtered_comment" and e["note"] == note.id for e in store.audit_log()):
+        return
+    store.audit("filtered_comment", {"project": mr.project_id, "mr": mr.iid, "discussion": d.id, "note": note.id,
+                                     "author": note.author.username, "reason": reason})
 
 
 def _audit_ignored(store, mr, d: Discussion, note: Note) -> None:
@@ -61,6 +79,9 @@ def collect(gl: GitLabClient, store, cfg: Config, me: User,
                 on_reopened(item)
             note = _actionable_note(d, me)
             if note is None:
+                continue
+            if (why := _filter_reason(cfg, note)):
+                _audit_filtered(store, mr, d, note, why)
                 continue
             if not _is_trusted(gl, cfg, mr.project_id, note):
                 _audit_ignored(store, mr, d, note)

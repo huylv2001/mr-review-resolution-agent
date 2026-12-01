@@ -126,6 +126,18 @@ With `--fake`, `--remote` is required, setup is never started, nothing is stored
 
 While something waits for you, nothing touches GitLab: the branch, patch and draft reply stay local.
 
+**A typical day.**
+
+1. Leave `mr-agent run` going in a terminal tab. It watches your MRs, plans and implements each review thread, and
+   (with `auto_rebase = true`) keeps idle MRs rebased.
+2. Open a Claude Code session and type `/mr-review` (or run `mr-agent queue`): you get one card per item with the diff,
+   the checks and the draft reply.
+3. Approve what is right: `mr-agent approve 12 13`, or `/mr-review approve 12 13`. Items that change the UI need your
+   eye first (optionally `mr-agent ui-verify <MR>` for screenshots). Use `reply`, `reject`, `retry` or `skip` for the
+   rest.
+4. The next pass of `run` pushes the approved commits, waits for CI and posts the replies.
+5. From time to time run `mr-agent cost` and tune the models and filters in [Keeping costs down](#keeping-costs-down).
+
 | Command | What it does |
 |---|---|
 | `mr-agent queue` | Items awaiting approval or escalated: id, MR, state, category, reason. Items touching UI are flagged `⚠ UI change — needs visual check` |
@@ -139,6 +151,8 @@ While something waits for you, nothing touches GitLab: the branch, patch and dra
 | `mr-agent pause` / `mr-agent resume` | Emergency brake; `resume` also clears a pause set by a usage limit |
 | `mr-agent trust` / `mr-agent trust promote CATEGORY` | See [Trust ladder](#trust-ladder) |
 | `mr-agent audit [--limit N]` | Newest audit entries first (default 50), known secrets redacted |
+| `mr-agent cost [--days N]` | Where the money went: calls, cost and failed-call charges by role and model, the most expensive items, today against the daily limit. See [Keeping costs down](#keeping-costs-down) |
+| `mr-agent ui-verify MR [--item ID] [--project ID] [--purge]` | Optional: build the MR's tip once and photograph the screen of each UI item that waits for approval. Slow and costs money; see [UI verification](#ui-verification-optional) |
 
 Notes:
 
@@ -191,6 +205,30 @@ Use it: `/mr-review` (queue), `/mr-review show 12`, `/mr-review approve 12`, `/m
 `/mr-review retry 12 "keep the old signature"`, `/mr-review pause`. Keep the checkout in a permanent folder:
 the installed skill points at it. `mr-agent run` (the poller) and anything that opens `$EDITOR`
 (`approve --edit-reply`, `reply`) still run in a normal terminal.
+
+## Keeping costs down
+
+`mr-agent cost [--days N]` shows where the money went (every agent call is logged with its role, model and cost):
+totals by role and model, what failed calls were charged (a failed call is charged its whole `usd_per_call`), the
+most expensive items, and today's spend against the daily limit. Use it before tuning anything.
+
+Three levers, all in `config.toml`:
+
+- **Models per role.** The expensive part is usually the implementation (many turns of reading, editing and running
+  checks), while the plan is where the safety decisions are made (is this a code change? a UI change? which category?).
+  A common split is a stronger model for planning and a cheaper one for the mechanical edits:
+  ```toml
+  model = "claude-sonnet-5-5"          # general default, also review and retries
+  implement_model = "claude-haiku-5-5"  # first attempt of every implementation
+  ```
+  With only `implement_model` set, the tester stays on `model` (the reviewer should not be the weaker model) and a
+  retry also uses `model`, so a cheap first attempt that fails is redone by the stronger one. Set `plan_model`,
+  `review_model` and `retry_model` explicitly to change that. A smaller model is a quality trade-off: look closely at the
+  first diffs it produces before you rely on it.
+- **Skip comments that are not worth an agent call.** `ignore_authors = ["review-bot"]` drops every comment of a user;
+  `skip_patterns = ["· low\\]", "(?i)^nit:"]` drops comments whose body matches. A skipped comment creates no item and
+  costs nothing; it is written once to the audit log as `filtered_comment` (see `mr-agent audit`).
+- **Limits.** `max_turns`, `limits.usd_per_call` and `limits.usd_per_day` cap a single call and a day.
 
 ## Auto-rebase
 
@@ -396,6 +434,13 @@ model = "claude-sonnet-5-5"
 max_turns = 40
 thread_timeout_s = 1200            # also the timeout for each build/test/lint command
 only_own_mrs = true
+# Cost control (see "Keeping costs down"): models per role, empty = use `model`
+plan_model = ""                    # Resolution agent: reads the thread and the code, classifies, drafts
+implement_model = ""               # Poteto agent and its coder, first attempt
+review_model = ""                  # the read-only tester subagent that checks the diff
+retry_model = ""                   # implementation from the second attempt on (empty = `model`)
+ignore_authors = []                # usernames whose comments never become items
+skip_patterns = []                 # case-insensitive regexes: a matching comment never becomes an item
 auto_rebase = false                # rebase an MR GitLab says needs it, when none of its items holds work
 trusted_reviewers = []             # usernames trusted regardless of project access level
 
