@@ -31,7 +31,7 @@ _FORWARD: dict[State, set[State]] = {
     _S.IMPLEMENTING: {_S.VALIDATING},
     _S.VALIDATING: {_S.AWAITING_APPROVAL, _S.IMPLEMENTING, _S.APPROVED},  # retry / auto_deliver
     _S.AWAITING_APPROVAL: {_S.APPROVED, _S.REJECTED},
-    _S.APPROVED: {_S.DELIVERED},
+    _S.APPROVED: {_S.DELIVERED, _S.AWAITING_APPROVAL},  # back to approval when hashes no longer match
     _S.DELIVERED: {_S.AWAITING_CI, _S.DONE},
     _S.AWAITING_CI: {_S.DONE, _S.IMPLEMENTING},
     _S.ESCALATED: set(),
