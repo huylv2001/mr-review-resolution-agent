@@ -135,3 +135,22 @@ def test_push_url_and_git_env_keeps_token_off_disk():
     user = subprocess.run([script, "Username for 'https://gl.example.com':"], env=env,
                           capture_output=True, text=True).stdout.strip()
     assert user == "oauth2"
+
+
+def test_git_env_neutralises_credential_helper(tmp_path, monkeypatch):
+    monkeypatch.delenv("GIT_CONFIG_COUNT", raising=False)
+    repo = tmp_path / "r"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "credential.helper", "osxkeychain"], check=True)
+    c = client(lambda req: httpx.Response(200, json={}))
+    env = c.git_env()
+    # An empty helper entry resets the list, so the repo-level helper is no longer effective.
+    out = subprocess.run(["git", "-C", str(repo), "config", "--get-all", "credential.helper"], env=env,
+                         capture_output=True, text=True).stdout.splitlines()
+    assert out[-1] == ""
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "user.name")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "x")
+    env = c.git_env()
+    assert env["GIT_CONFIG_COUNT"] == "2" and env["GIT_CONFIG_KEY_0"] == "user.name"
+    assert env["GIT_CONFIG_KEY_1"] == "credential.helper" and env["GIT_CONFIG_VALUE_1"] == ""

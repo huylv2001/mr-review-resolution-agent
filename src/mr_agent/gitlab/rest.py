@@ -131,9 +131,14 @@ class RestGitLab:
                 f.write(_ASKPASS)
             os.chmod(script, 0o700)
             self._askpass_dir = d
+        # Neutralise credential helpers (e.g. osxkeychain) so git neither answers from nor stores into them.
+        n = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
         return {
             **os.environ,
             "GIT_ASKPASS": os.path.join(self._askpass_dir, "askpass.sh"),
             "GIT_TERMINAL_PROMPT": "0",
             "MR_AGENT_GIT_TOKEN": self._token,
+            "GIT_CONFIG_COUNT": str(n + 1),
+            f"GIT_CONFIG_KEY_{n}": "credential.helper",
+            f"GIT_CONFIG_VALUE_{n}": "",
         }
