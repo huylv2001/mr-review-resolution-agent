@@ -165,7 +165,7 @@ def _approve(store: Store, item: WorkItem, edit: bool, reply_only: bool) -> None
             if not text.removesuffix(SIGNATURE.strip()).strip():
                 fail("The edited reply is empty; nothing was approved.")
     try:
-        delivery.approve(store, item, text, _worktree(item), reply_only=reply_only)
+        delivery.approve(store, item, text, _worktree(item), reply_only=reply_only, notify=typer.echo)
     except (ValueError, subprocess.CalledProcessError) as e:
         fail(f"Cannot approve item {item.id}: {e}")
     typer.echo(f"Item {item.id} approved. It will be delivered on the next pass of `mr-agent run`.")
@@ -220,7 +220,8 @@ def reject(item_id: int = typer.Argument(..., metavar="ID"), note: str = typer.O
     _discard_commit(store, item)
     _move(store, item, State.REJECTED, f"rejected: {note}" if note else "rejected")
     store.audit("reject", {"item": item.id, "note": note})
-    trust.demote(store, str(item.category or (item.plan.category if item.plan else Category.other)), "rejected")
+    trust.demote(store, str(item.category or (item.plan.category if item.plan else Category.other)), "rejected",
+                 notify=typer.echo)
     typer.echo(f"Item {item.id} rejected.")
 
 

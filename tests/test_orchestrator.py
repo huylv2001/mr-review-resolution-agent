@@ -65,6 +65,7 @@ def test_reopened_thread_marks_and_demotes(orch):
     orch.run_once()
     assert evidence(orch.store, item.id)["reopened"] == 1
     assert trust.level(orch.store, "null_check") == 1 and len(demotes(orch, "reopened")) == 1
+    assert "trust: null_check demoted to L1 (reopened)" in orch.notes
     assert orch.item("d1").id != item.id  # a new round was started
 
 
@@ -376,6 +377,7 @@ def test_reverted_commit_marks_and_demotes_once(orch):
     orch.run_once()
     assert evidence(orch.store, item.id)["reverted"] == 1
     assert trust.level(orch.store, "null_check") == 1 and len(demotes(orch, "reverted")) == 1
+    assert "trust: null_check demoted to L1 (reverted)" in orch.notes
 
 
 def test_not_reverted_leaves_trust_alone(orch):
@@ -643,3 +645,11 @@ def test_question_uses_answer_question_trust(make_orch):
     set_level(o.store, "answer_question", 3)
     o.run_once()
     assert o.item("d1").state == State.DONE and [c[0] for c in o.gl.calls] == ["reply", "resolve"]
+
+
+def test_ci_failure_demotion_reaches_notify(orch):
+    orch.run_once()
+    item = delivery.approve(orch.store, orch.item("d1"), None, orch.wt)
+    orch.gl.set_pipeline(item.commit_sha, "failed")
+    orch.run_once()
+    assert "trust: null_check demoted to L1 (ci_failed)" in orch.notes

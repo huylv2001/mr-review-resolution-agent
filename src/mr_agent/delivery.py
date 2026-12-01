@@ -38,14 +38,19 @@ def _mr_key(item: WorkItem) -> str:
 _NO_DIFF_HASH = hashlib.sha256(b"").hexdigest()
 
 
-def approve(store: Store, item: WorkItem, reply_text: str | None, wt: Path, reply_only: bool = False) -> WorkItem:
+def approve(store: Store, item: WorkItem, reply_text: str | None, wt: Path, reply_only: bool = False,
+            notify: Callable[[str], None] | None = None) -> WorkItem:
     """Record what the human approved: the final reply and the item's own validated commit.
 
     `reply_text` None keeps the draft. The diff hash covers base_sha..approved_sha, commit to commit.
     Reply-only items (a non code_change plan, or `reply_only=True` when the user chose to just reply) approve no
-    commit: approved_sha None and the empty-diff hash; delivery then only replies and resolves."""
+    commit: approved_sha None and the empty-diff hash; delivery then only replies and resolves.
+    Trust evidence: an edited reply is not "approved unchanged" and demotes the category ("edited"); replying
+    instead of a planned code change rejects the diff ("diff_rejected", one demotion even if the text was edited).
+    """
     draft = finalize_reply(item.plan.draft_reply if item.plan else "")
     final = draft if reply_text is None else finalize_reply(reply_text)
+    diff_rejected = reply_only and item.plan is not None and item.plan.kind == "code_change"
     reply_only = reply_only or (item.plan is not None and item.plan.kind != "code_change")
     if not final.removesuffix(SIGNATURE).strip() and (reply_only or item.plan is None):
         raise ValueError("cannot approve an empty reply for a reply-only item")
@@ -59,8 +64,11 @@ def approve(store: Store, item: WorkItem, reply_text: str | None, wt: Path, repl
     item.reply_text = final
     item.reply_hash = sha256(final)
     store.transition(item, State.APPROVED, "approved")
-    category = item.category or (item.plan.category if item.plan else None)
-    trust.record(store, item.id, str(category or "other"), approved_unchanged=final == draft, mr_key=_mr_key(item))
+    category = str(item.category or (item.plan.category if item.plan else None) or "other")
+    edited = final != draft
+    trust.record(store, item.id, category, approved_unchanged=not (edited or diff_rejected), mr_key=_mr_key(item))
+    if diff_rejected or edited:
+        trust.demote(store, category, "diff_rejected" if diff_rejected else "edited", notify=notify)
     return item
 
 
@@ -153,10 +161,12 @@ def _reply_problems(item: WorkItem, secrets: list[str]) -> list[str]:
 
 
 def deliver_step(gl: GitLabClient, store: Store, item: WorkItem, cfg: Config, wt: Path | None, now: float | None,
-                 token_provider: Callable[[], str] | None = None) -> WorkItem:
+                 token_provider: Callable[[], str] | None = None,
+                 notify: Callable[[str], None] | None = None) -> WorkItem:
     """Advance one item by one delivery step. See module docstring for the failure contract.
 
-    `wt` is only used to push an APPROVED code item; DELIVERED/AWAITING_CI steps accept None."""
+    `wt` is only used to push an APPROVED code item; DELIVERED/AWAITING_CI steps accept None.
+    `notify` receives trust demotion messages."""
     if item.state not in (State.APPROVED, State.DELIVERED, State.AWAITING_CI) or store.get_flag("paused"):
         return item
     token = (token_provider or _default_token(cfg))()
@@ -176,7 +186,7 @@ def deliver_step(gl: GitLabClient, store: Store, item: WorkItem, cfg: Config, wt
             if item.approved_sha is None:  # reply-only: DELIVERED is set only after reply and resolve, no CI
                 return store.transition(item, State.DONE, "delivered")
             return store.transition(item, State.AWAITING_CI, "awaiting_ci")
-        return _ci_step(gl, store, item, cfg, now, secrets)
+        return _ci_step(gl, store, item, cfg, now, secrets, notify)
     except (AuthError, InvalidTransition):
         raise
     except Exception as e:  # GitLab/git failure: keep the state, retry on the next loop
@@ -226,13 +236,13 @@ def _push_step(gl, store, item, cfg, wt, secrets) -> WorkItem:
     return store.transition(item, State.AWAITING_CI, "awaiting_ci")
 
 
-def _ci_step(gl, store, item, cfg, now, secrets) -> WorkItem:
+def _ci_step(gl, store, item, cfg, now, secrets, notify=None) -> WorkItem:
     if _pause_if_over(store, cfg, "usd_per_day"):
         return item
     status = gl.pipeline_status(item.project_id, item.commit_sha)
     if status in ("failed", "canceled"):
         trust.mark(store, item.id, "ci_green_first_try", False)
-        trust.demote(store, str(item.category or "other"), "ci_failed", now)
+        trust.demote(store, str(item.category or "other"), "ci_failed", now, notify=notify)
         return _escalate(store, item, [f"ci_failed ({status})"])
     if status == "manual":
         return _escalate(store, item, ["CI needs manual action"])
@@ -268,6 +278,7 @@ def _reply_only_step(gl, store, item, cfg, secrets) -> WorkItem:
         return _escalate(store, item, reasons)
     if (stopped := _reply_and_resolve(gl, store, item, cfg, secrets)) is not None:
         return stopped
+    trust.mark(store, item.id, "ci_green_first_try", True)  # no CI applies to a reply (like R16)
     store.transition(item, State.DELIVERED, "replied")
     return store.transition(item, State.DONE, "delivered")
 

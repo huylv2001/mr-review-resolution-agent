@@ -30,7 +30,7 @@ def notify_macos(msg: str) -> None:
 def _on_reopened(ctx: Context, item: WorkItem) -> None:
     trust.mark(ctx.store, item.id, "reopened", True)
     if item.category is not None:
-        trust.demote(ctx.store, str(item.category), "reopened")
+        trust.demote(ctx.store, str(item.category), "reopened", notify=ctx.notify)
 
 
 async def run_pass(ctx: Context) -> None:

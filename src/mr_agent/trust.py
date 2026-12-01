@@ -6,6 +6,7 @@ and only the CLI user invokes it.
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -138,11 +139,15 @@ def promote(store: Store, category: str, now: float | None = None) -> int:
     return e.next_level
 
 
-def demote(store: Store, category: str, reason: str, now: float | None = None) -> int:
+def demote(store: Store, category: str, reason: str, now: float | None = None,
+           notify: Callable[[str], None] | None = None) -> int:
+    """Lower the category one level (minimum L1) and reset its streak. `notify` gets a one-line message."""
     category = str(category)
     frm = level(store, category)
     to = max(1, frm - 1)
     _set_level(store, category, to, _now(now), "trust_demote", {"from": frm, "reason": reason})
+    if notify is not None:
+        notify(f"trust: {category} demoted to L{to} ({reason})")
     return to
 
 
