@@ -226,6 +226,13 @@ push/reply/resolve commands. New notes can be added per "time step" to test the 
      so a script cannot silently read the token through the binary that stored it (another binary triggers
      a visible macOS prompt), network is off, and the pre-push scan covers the diff, **commit messages** and
      the reply. Residual risk is documented in the README.
+     **R14 (decided by the user: accept + mitigate):** the venv Python is the same Keychain-trusted binary,
+     so agent-run test code can read the token without a prompt. Accepted residual risk, mitigated by:
+     the pre-push scan also matching the token's base64/base64url/hex/reversed/URL-encoded forms; any added
+     line with a high-entropy run (≥ 32 chars of `[A-Za-z0-9+/=_-]`, Shannon entropy ≥ 4.0) flagged for the
+     human as "possible encoded secret" (escalate, never auto-deliver); README recommends a dedicated GitLab
+     bot account / project access token limited to the watched projects with a short expiry. Running the
+     agent as a separate macOS user is on the roadmap.
    - **Git hardening in the agent env:** `core.hooksPath=/dev/null`, `core.fsmonitor=false` injected via
      `GIT_CONFIG_*`, which the agent cannot override.
    - **Pre-push secret scan (Delivery):** the diff, commit messages and reply must not contain the GitLab token, any value
