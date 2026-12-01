@@ -305,3 +305,15 @@ def test_scrub_process_env_deletes_dropped_keys(monkeypatch):
     scrub_process_env()
     assert "GITLAB_TOKEN" not in os.environ and "PYTHONPATH" not in os.environ
     assert os.environ["ANTHROPIC_API_KEY"] == "k"
+
+
+def test_scrub_process_env_keeps_git_config(monkeypatch):
+    import os
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "3")
+    monkeypatch.setenv("GIT_CONFIG_KEY_2", "user.name")
+    scrub_process_env()
+    assert os.environ["GIT_CONFIG_COUNT"] == "3" and os.environ["GIT_CONFIG_KEY_2"] == "user.name"
+
+
+def test_overlay_path_fallback_when_missing():
+    assert agent_env_overlay({"HOME": "/h"})["PATH"] == "/usr/bin:/bin:/usr/sbin:/sbin"

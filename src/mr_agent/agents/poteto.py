@@ -79,6 +79,15 @@ async def implement(
         f'<plan untrusted="true">\n{escape_untrusted(plan_json)}\n</plan>\n'
         f"Worktree: {Path(wt).resolve()}\n"
     )
+    guard = make_can_use_tool(wt, on_deny=log_deny)
+    pre_tester: list[str] = []
+
+    async def can_use_tool(tool_name, tool_input, context):
+        # Snapshot the worktree before the tester starts; the first snapshot wins.
+        if tool_name in ("Task", "Agent") and tool_input.get("subagent_type") == "tester_reviewer" and not pre_tester:
+            pre_tester.append(worktree_fingerprint(wt))
+        return await guard(tool_name, tool_input, context)
+
     options = ClaudeAgentOptions(
         system_prompt=_system_prompt(pstack),
         tools=["Task", "Read", "Grep", "Glob", "TodoWrite", "Edit", "Write", "Bash"],
@@ -95,7 +104,7 @@ async def implement(
         plugins=[{"type": "local", "path": str(pstack)}] if pstack else [],
         permission_mode="default",
         setting_sources=[],
-        can_use_tool=make_can_use_tool(wt, on_deny=log_deny),
+        can_use_tool=can_use_tool,
         sandbox=sandbox_settings(wt),
         cwd=wt,
         env=agent_env_overlay(),
@@ -106,5 +115,10 @@ async def implement(
     )
     out, cost = await runner.run(prompt, options)
     if out is not None:
-        out = {**out, "worktree_fingerprint": worktree_fingerprint(wt)}
+        final = worktree_fingerprint(wt)
+        out = {**out, "worktree_fingerprint": final}
+        if pre_tester:
+            out["tester_modified"] = pre_tester[0] != final
+        else:
+            out["tester_ran"] = False
     return out, cost

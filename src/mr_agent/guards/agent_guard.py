@@ -490,12 +490,18 @@ def agent_env_overlay(environ: Mapping[str, str] | None = None) -> dict[str, str
     """`agent_env()` plus every key it dropped mapped to "" (the SDK merges options.env over os.environ)."""
     source = dict(os.environ if environ is None else environ)
     kept = agent_env(source)
-    return {**{k: "" for k in source if k not in kept}, **kept}
+    overlay = {**{k: "" for k in source if k not in kept}, **kept}
+    if not overlay.get("PATH"):
+        overlay["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+    return overlay
 
 
 def scrub_process_env() -> None:
-    """Delete from os.environ the keys agent_env() drops (ANTHROPIC_*/CLAUDE_CODE_OAUTH_TOKEN are kept)."""
+    """Delete from os.environ the keys agent_env() drops (ANTHROPIC_*/CLAUDE_CODE_OAUTH_TOKEN are kept).
+
+    GIT_CONFIG* is left alone: the child env is pinned by the overlay, and mr-agent's own git must keep the user's.
+    """
     kept = agent_env()
     for k in list(os.environ):
-        if k not in kept:
+        if k not in kept and not k.upper().startswith("GIT_CONFIG"):
             del os.environ[k]

@@ -87,7 +87,8 @@ def poteto_opts(tmp_path, monkeypatch, base=None):
     monkeypatch.setattr(poteto, "worktree_fingerprint", lambda wt: "fp123")
     r = FakeRunner({"reviewer_verdict": "resolves", "reviewer_notes": "ok"})
     out, cost = run(implement(r, tmp_path, PLAN, "rename x", CFG, 2.0))
-    assert out == {"reviewer_verdict": "resolves", "reviewer_notes": "ok", "worktree_fingerprint": "fp123"}
+    assert out == {"reviewer_verdict": "resolves", "reviewer_notes": "ok", "worktree_fingerprint": "fp123",
+                   "tester_ran": False}
     assert cost == 0.5
     return r.calls[0]
 
@@ -124,6 +125,8 @@ def test_poteto_env_has_no_token(tmp_path, monkeypatch):
                  "ANTHROPIC_API_KEY": "keep"}.items():
         monkeypatch.setenv(k, v)
     for build in ("poteto", "resolution"):
+        for k, v in {"GITLAB_TOKEN": "glpat-secret", "GH_TOKEN": "g", "VIRTUAL_ENV": "/v", "PYTHONPATH": "/p"}.items():
+            monkeypatch.setenv(k, v)
         if build == "poteto":
             _, opts = poteto_opts(tmp_path, monkeypatch)
         else:
@@ -252,3 +255,40 @@ def test_sdk_runner_returns_cost_on_error(monkeypatch):
     assert run(SdkRunner().run("p", ClaudeAgentOptions())) == ({"a": 1}, 0.7)
     fake_query.sub = "error_max_budget_usd"
     assert run(SdkRunner().run("p", ClaudeAgentOptions())) == (None, 0.7)
+
+
+class TesterRunner(FakeRunner):
+    """Invokes the wrapped can_use_tool like the CLI would, dispatching the tester (optionally) and editing."""
+
+    def __init__(self, dispatch=True, agent_tool="Task"):
+        super().__init__({"reviewer_verdict": "resolves", "reviewer_notes": "ok"})
+        self.dispatch, self.agent_tool = dispatch, agent_tool
+
+    async def run(self, prompt, options):
+        if self.dispatch:
+            res = await options.can_use_tool(
+                self.agent_tool, {"subagent_type": "tester_reviewer", "prompt": "x"}, None)
+            assert type(res).__name__ == "PermissionResultAllow"
+            await options.can_use_tool(
+                self.agent_tool, {"subagent_type": "tester_reviewer", "prompt": "again"}, None)
+        return await super().run(prompt, options)
+
+
+def _run_tester(tmp_path, monkeypatch, runner, fps):
+    monkeypatch.setattr(poteto, "check_sandbox_support", lambda: None)
+    it = iter(fps)
+    monkeypatch.setattr(poteto, "worktree_fingerprint", lambda wt: next(it))
+    return run(implement(runner, tmp_path, PLAN, "c", CFG, 1.0))[0]
+
+
+@pytest.mark.parametrize("tool", ["Task", "Agent"])
+def test_tester_modified_detected(tmp_path, monkeypatch, tool):
+    out = _run_tester(tmp_path, monkeypatch, TesterRunner(agent_tool=tool), ["pre", "pre2", "final"])
+    assert out["tester_modified"] is True and "tester_ran" not in out and out["worktree_fingerprint"] == "final"
+
+
+def test_tester_unmodified_and_not_dispatched(tmp_path, monkeypatch):
+    out = _run_tester(tmp_path, monkeypatch, TesterRunner(), ["same", "same", "same"])
+    assert out["tester_modified"] is False
+    out = _run_tester(tmp_path, monkeypatch, TesterRunner(dispatch=False), ["fp"])
+    assert out["tester_ran"] is False and "tester_modified" not in out

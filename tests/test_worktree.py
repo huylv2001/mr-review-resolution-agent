@@ -186,3 +186,13 @@ def test_worktree_fingerprint_tracks_changes(repos, home):
     assert c != b
     (wt / "calc.py").write_text("changed again\n")
     assert wtm.worktree_fingerprint(wt) != c
+
+
+def test_worktree_fingerprint_covers_untracked_content_and_leaves_index(repos, home):
+    _, _, _, wt = setup(repos, home)
+    (wt / "new.py").write_text("one\n")
+    before_status = git(wt, "status", "--porcelain=v1")
+    a = wtm.worktree_fingerprint(wt)
+    (wt / "new.py").write_text("two\n")
+    assert wtm.worktree_fingerprint(wt) != a
+    assert git(wt, "status", "--porcelain=v1") == before_status == "?? new.py"

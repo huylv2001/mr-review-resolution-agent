@@ -1,6 +1,7 @@
-import hashlib
 """Per-MR git worktrees: isolated from the user's clone, hooks never run (spec §5.9)."""
+import os
 import subprocess
+import tempfile
 from pathlib import Path
 
 from mr_agent.config import ProjectConfig
@@ -109,9 +110,13 @@ def is_reverted(wt: Path, sha: str, branch: str) -> bool:
 
 
 def worktree_fingerprint(wt: Path) -> str:
-    """sha256 of `git status --porcelain=v1 -z` + `git diff HEAD --binary`; changes when any file changes."""
-    h = hashlib.sha256()
-    for args in (("status", "--porcelain=v1", "-z"), ("diff", "HEAD", "--binary")):
-        h.update(subprocess.run(["git", *args], cwd=wt, check=True, capture_output=True).stdout)
-        h.update(b"\0--\0")
-    return h.hexdigest()
+    """Git tree sha of the whole worktree (tracked + untracked content and modes), via a temporary index.
+
+    The real index is never touched; ignored files are not part of the fingerprint.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
+        for args in (("add", "-A"), ("write-tree",)):
+            proc = subprocess.run(
+                ["git", "-c", "core.fsmonitor=false", *args], cwd=wt, env=env, check=True, capture_output=True, text=True)
+    return proc.stdout.strip()

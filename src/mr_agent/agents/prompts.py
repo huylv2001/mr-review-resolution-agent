@@ -62,5 +62,5 @@ _TAG = re.compile(r"<(/?)(review_comment|code_context|plan)", re.IGNORECASE)
 
 
 def escape_untrusted(text: str) -> str:
-    """Neutralise any literal review_comment/code_context tag so data cannot close its block."""
+    """Neutralise any literal review_comment/code_context/plan tag so data cannot close its block."""
     return _TAG.sub(r"&lt;\1\2", text)
