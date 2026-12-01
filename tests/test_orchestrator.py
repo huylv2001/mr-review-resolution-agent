@@ -625,3 +625,21 @@ def test_sandbox_unavailable_charges_nothing(orch, monkeypatch):
     monkeypatch.setattr(poteto, "check_sandbox_support", unsupported)
     orch.run_once()
     assert orch.store.cost_today() == pytest.approx(0.1)  # the resolve call only
+
+
+# --- I3 ---
+
+def test_question_with_code_category_is_not_auto_delivered(make_orch):
+    o = make_orch(runner=FakeRunner(plans=[{**QUESTION, "category": "null_check"}]))
+    set_level(o.store, "null_check", 3)
+    o.run_once()
+    item = o.item("d1")
+    assert item.state == State.ESCALATED and "inconsistent plan" in o.reasons(item.id)[-1]
+    assert o.gl.calls == []
+
+
+def test_question_uses_answer_question_trust(make_orch):
+    o = make_orch(runner=FakeRunner(plans=[QUESTION]))
+    set_level(o.store, "answer_question", 3)
+    o.run_once()
+    assert o.item("d1").state == State.DONE and [c[0] for c in o.gl.calls] == ["reply", "resolve"]

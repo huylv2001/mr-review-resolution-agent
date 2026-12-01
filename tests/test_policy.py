@@ -70,3 +70,24 @@ def test_answer_question_needs_level_3():
     p = plan(kind="question", category=Category.answer_question)
     assert decide(p, report(), CFG, 2, 0).action == "require_approval"
     assert decide(p, report(), CFG, 3, 0).action == "auto_deliver"
+
+
+# --- I3: the plan kind decides which trust applies ---
+
+def test_question_needs_level_3_whatever_its_category():
+    p = plan(kind="question", category=Category.other)
+    assert decide(p, report(), CFG, 2, 0).action == "require_approval"
+
+
+def test_inconsistent_plans_escalate():
+    for kind, cat in (("code_change", Category.answer_question), ("question", Category.rename_typo),
+                      ("question", Category.null_check), ("question", Category.add_test),
+                      ("question", Category.small_refactor)):
+        d = decide(plan(kind=kind, category=cat), report(), CFG, 3, 0)
+        assert d.action == "escalate" and "inconsistent plan" in d.reasons[0], (kind, cat)
+
+
+def test_trust_category():
+    from mr_agent.policy import trust_category
+    assert trust_category(plan(kind="question", category=Category.other)) == Category.answer_question
+    assert trust_category(plan()) == Category.rename_typo

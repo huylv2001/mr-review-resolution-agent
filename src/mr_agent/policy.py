@@ -3,6 +3,13 @@ from mr_agent.config import PolicyConfig
 from mr_agent.guards.diff_checks import is_ui_change, matches_any
 from mr_agent.models import Category, Decision, Plan, ValidationReport
 
+CODE_CATEGORIES = {Category.rename_typo, Category.null_check, Category.add_test, Category.small_refactor}
+
+
+def trust_category(plan: Plan) -> Category:
+    """The category whose trust level governs the plan: a question is always answer_question."""
+    return Category.answer_question if plan.kind == "question" else plan.category
+
 
 def decide(plan: Plan, report: ValidationReport, cfg: PolicyConfig, level: int, attempts: int) -> Decision:
     ui = is_ui_change(report.files_changed, plan, cfg.ui_globs)
@@ -10,6 +17,9 @@ def decide(plan: Plan, report: ValidationReport, cfg: PolicyConfig, level: int, 
     def out(action: str, *reasons: str) -> Decision:
         return Decision(action=action, reasons=list(reasons), ui_change=ui)
 
+    if (plan.kind == "code_change" and plan.category == Category.answer_question
+            or plan.kind == "question" and plan.category in CODE_CATEGORIES):
+        return out("escalate", f"inconsistent plan: {plan.kind} with category {str(plan.category)}")
     if report.violations:
         return out("escalate", *report.violations)
     if report.reviewer_verdict in ("does_not_resolve", "unsure"):
@@ -34,6 +44,6 @@ def decide(plan: Plan, report: ValidationReport, cfg: PolicyConfig, level: int, 
         return out("require_approval", "category 'other' is never auto-delivered")
     if level < 2:
         return out("require_approval", f"trust level {level} for {plan.category.value}")
-    if plan.category == Category.answer_question and level < 3:
+    if plan.kind == "question" and level < 3:
         return out("require_approval", "answer_question needs trust level 3")
     return out("auto_deliver", f"trust level {level} for {plan.category.value}")
