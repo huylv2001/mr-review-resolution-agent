@@ -163,17 +163,34 @@ Notes:
   All output of `show`, `queue` and `audit` has ANSI escapes and control characters stripped and known
   secrets (the GitLab token, model credentials) redacted.
 
-### Use it from Claude Code
+### Use it from Claude Code (`/mr-review`)
 
-`.claude/skills/mr-review/` adds a `/mr-review` command to Claude Code sessions opened in this repo. It lists the
-queue, summarizes every item (diff, checks, draft reply) with a recommendation, and runs `approve`, `reject`,
-`skip`, ... only when you name the action and the item. To use it in every project, link it once:
+The repo ships a Claude Code skill, `.claude/skills/mr-review/`. It lists the queue, summarizes every item (diff,
+checks, draft reply) with a recommendation, and runs `approve`, `reject`, `skip`, ... only when you name the
+action and the item.
+
+**Install (once, any project).** After the [Install](#install) steps above:
 
 ```bash
-ln -s "$PWD/.claude/skills/mr-review" ~/.claude/skills/mr-review
+scripts/install-skill.sh
 ```
 
-`mr-agent run` (the poller) and anything that opens `$EDITOR` still run in a normal terminal.
+It copies the skill to `~/.claude/skills/mr-review` and records the path of this checkout's `mr-agent`, so the
+command works from any folder. Then open a new Claude Code session and type `/mr-review`. Inside this repo the
+skill is also available without installing.
+
+**Update.** Pull and run the script again; it overwrites the installed copy.
+
+```bash
+git pull && .venv/bin/pip install -e '.[dev]' && scripts/install-skill.sh
+```
+
+**Uninstall:** `rm -r ~/.claude/skills/mr-review`.
+
+Use it: `/mr-review` (queue), `/mr-review show 12`, `/mr-review approve 12`, `/mr-review reject 12`,
+`/mr-review retry 12 "keep the old signature"`, `/mr-review pause`. Keep the checkout in a permanent folder:
+the installed skill points at it. `mr-agent run` (the poller) and anything that opens `$EDITOR`
+(`approve --edit-reply`, `reply`) still run in a normal terminal.
 
 ## Delivery
 
