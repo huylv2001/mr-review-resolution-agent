@@ -1,0 +1,554 @@
+import subprocess
+import tomllib
+from pathlib import Path
+
+import click
+import pytest
+from conftest import FIXTURE
+from typer.testing import CliRunner
+
+from mr_agent import cli, config, trust
+from mr_agent.models import Category, Plan, State
+from mr_agent.store import Store
+
+runner = CliRunner()
+UI_LABEL = "⚠ UI change — needs visual check"
+
+
+def invoke(*args, input=None):
+    return runner.invoke(cli.app, list(args), input=input)
+
+
+def new_item(home, state=State.AWAITING_APPROVAL, kind="question", discussion="d9", mr_iid=7, commit_sha=None,
+             draft="Because it is shared.", category=Category.answer_question):
+    store = Store(home / "state.db")
+    item = store.upsert_item(1, mr_iid, discussion, 100, base_sha="b" * 40)
+    item.plan = Plan(kind, category, False, "sum", [], ["a.py"], draft)
+    item.category, item.commit_sha, item.state = category, commit_sha, state
+    store.save(item)
+    return store, item
+
+
+def test_console_script_declared():
+    data = tomllib.loads((Path(__file__).parent.parent / "pyproject.toml").read_text())
+    assert data["project"]["scripts"]["mr-agent"] == "mr_agent.cli:app"
+
+
+def test_first_run_triggers_setup(home, monkeypatch):
+    called = []
+
+    def fake_setup():
+        called.append("setup")
+        cfg = config.Config(gitlab_url="https://gl.example.com")
+        config.save(cfg)
+        return cfg
+
+    ran = []
+
+    async def fake_loop(ctx, once, **kw):
+        ran.append((ctx.cfg.gitlab_url, once))
+
+    monkeypatch.setattr(cli.onboarding, "run", fake_setup)
+    monkeypatch.setattr(cli.credentials, "get_token", lambda url: "glpat-abc")
+    monkeypatch.setattr(cli, "RestGitLab", lambda url, token: object())
+    monkeypatch.setattr(cli, "run_loop", fake_loop)
+    r = invoke("run", "--once")
+    assert r.exit_code == 0, r.output
+    assert called == ["setup"] and ran == [("https://gl.example.com", True)]
+
+
+def test_run_without_token_points_to_setup(home, monkeypatch):
+    config.save(config.Config(gitlab_url="https://gl.example.com"))
+    monkeypatch.setattr(cli.credentials, "get_token", lambda url: None)
+    r = invoke("run", "--once")
+    assert r.exit_code == 1 and "mr-agent setup" in r.output
+
+
+def test_run_fake_builds_fake_gitlab_without_config(home, repos, monkeypatch):
+    seen = []
+
+    async def fake_loop(ctx, once, **kw):
+        seen.append(ctx)
+
+    monkeypatch.setattr(cli, "run_loop", fake_loop)
+    monkeypatch.setattr(cli.onboarding, "run", lambda: pytest.fail("setup must not run with --fake"))
+    r = invoke("run", "--once", "--fake", str(FIXTURE), "--remote", str(repos[0]))
+    assert r.exit_code == 0, r.output
+    ctx = seen[0]
+    assert type(ctx.gl).__name__ == "FakeGitLab" and 1 in ctx.cfg.projects
+    assert (Path(ctx.cfg.projects[1].local_path) / ".git").exists()
+    assert ctx.token()  # delivery needs a non-empty (fake) token
+
+
+def test_fake_requires_remote(home):
+    r = invoke("run", "--once", "--fake", str(FIXTURE))
+    assert r.exit_code != 0
+
+
+def test_queue_shows_ui_warning(home):
+    from mr_agent.models import Decision
+    store, item = new_item(home, kind="code_change", category=Category.small_refactor)
+    item.decision = Decision("require_approval", ["UI change - needs visual check"], ui_change=True)
+    store.save(item)
+    new_item(home, discussion="d10", state=State.NEW)  # not shown
+    r = invoke("queue")
+    assert r.exit_code == 0
+    assert UI_LABEL in r.output and "AWAITING_APPROVAL" in r.output and "small_refactor" in r.output
+    assert "NEW" not in r.output.replace("AWAITING", "")
+
+
+def test_queue_without_ui_change_has_no_warning(home):
+    new_item(home)
+    assert UI_LABEL not in invoke("queue").output
+
+
+def test_show_displays_everything(home):
+    from mr_agent.models import Decision, ValidationReport
+    store, item = new_item(home, kind="code_change", category=Category.null_check)
+    item.report = ValidationReport(True, True, False, False, "resolves", "REVIEWER-SAYS-OK", "DIFF-TEXT", 3,
+                                   ["a.py"], ["VIOLATION-X"])
+    item.decision = Decision("require_approval", ["POLICY-REASON"], ui_change=True)
+    store.save(item)
+    out = invoke("show", str(item.id)).output
+    for needle in ("sum", "REVIEWER-SAYS-OK", "DIFF-TEXT", "VIOLATION-X", "POLICY-REASON", "Because it is shared.",
+                   UI_LABEL, "build ok", "tests ok"):
+        assert needle in out, needle
+
+
+def test_show_prints_comment_stripped_of_escapes(home):
+    store, item = new_item(home)
+    item.comment_text = "Please fix\x1b[2J\x1b]0;pwned\x07 this\rnow\tok\nline2\x08"
+    item.comment_author = "rev\x1b[31m"
+    store.save(item)
+    out = invoke("show", str(item.id)).output
+    assert "Reviewer comment" in out and "untrusted" in out and "from rev" in out
+    assert "Please fix this" in out and "now\tok" in out and "line2" in out
+    assert not any(c in out for c in "\x1b\r\x07\x08") and "pwned" not in out
+
+
+def test_unknown_item_is_an_error(home):
+    r = invoke("show", "99")
+    assert r.exit_code == 1 and "No item 99" in r.output
+
+
+@pytest.fixture
+def ready(orch):
+    """An item awaiting approval with a real commit in a real worktree."""
+    orch.run_once()
+    return orch, orch.item("d1")
+
+
+def test_approve_edit_reply_marks_changed(ready, monkeypatch):
+    orch, item = ready
+    monkeypatch.setattr(click, "edit", lambda text=None, **kw: "Edited by me")
+    r = invoke("approve", str(item.id), "--edit-reply")
+    assert r.exit_code == 0, r.output
+    item = orch.store.get(item.id)
+    assert item.state == State.APPROVED and item.approved_sha == item.commit_sha
+    assert item.reply_text.startswith("Edited by me")
+    ev = orch.store.conn.execute("SELECT approved_unchanged FROM trust_evidence WHERE item_id=?", (item.id,)).fetchone()
+    assert ev["approved_unchanged"] == 0
+    assert orch.remote_head() == orch.base and orch.gl.calls == []  # the CLI never pushes
+    assert "next pass" in r.output
+
+
+def test_approve_keeps_draft_is_unchanged_evidence(ready):
+    orch, item = ready
+    assert invoke("approve", str(item.id)).exit_code == 0
+    ev = orch.store.conn.execute("SELECT approved_unchanged FROM trust_evidence WHERE item_id=?", (item.id,)).fetchone()
+    assert ev["approved_unchanged"] == 1 and orch.store.get(item.id).state == State.APPROVED
+
+
+def test_approve_edit_with_unsaved_editor_keeps_draft(ready, monkeypatch):
+    orch, item = ready
+    monkeypatch.setattr(click, "edit", lambda text=None, **kw: None)  # editor closed without saving
+    assert invoke("approve", str(item.id), "--edit-reply").exit_code == 0
+    ev = orch.store.conn.execute("SELECT approved_unchanged FROM trust_evidence WHERE item_id=?", (item.id,)).fetchone()
+    assert ev["approved_unchanged"] == 1
+
+
+def test_approve_requires_awaiting_approval(home):
+    store, item = new_item(home, state=State.ESCALATED)
+    r = invoke("approve", str(item.id))
+    assert r.exit_code == 1 and "AWAITING_APPROVAL" in r.output
+    assert store.get(item.id).state == State.ESCALATED
+
+
+def test_approve_code_item_without_worktree_fails_cleanly(home):
+    store, item = new_item(home, kind="code_change", commit_sha="c" * 40)
+    r = invoke("approve", str(item.id))
+    assert r.exit_code == 1 and "worktree" in r.output
+    assert store.get(item.id).state == State.AWAITING_APPROVAL
+
+
+def test_reply_only_approval(home, monkeypatch):
+    store, item = new_item(home, kind="question")
+    monkeypatch.setattr(click, "edit", lambda text=None, **kw: "It is shared on purpose.")
+    r = invoke("reply", str(item.id))
+    assert r.exit_code == 0, r.output
+    item = store.get(item.id)
+    assert item.state == State.APPROVED and item.approved_sha is None
+    assert item.reply_text.startswith("It is shared on purpose.")
+
+
+def test_reply_on_escalated_suggestion(home, monkeypatch):
+    store, item = new_item(home, state=State.ESCALATED, kind="optional_suggestion", draft="")
+    monkeypatch.setattr(click, "edit", lambda text=None, **kw: "Thanks, not now.")
+    r = invoke("reply", str(item.id))
+    assert r.exit_code == 0, r.output
+    assert store.get(item.id).state == State.APPROVED and store.get(item.id).approved_sha is None
+
+
+def test_reply_empty_text_is_refused(home, monkeypatch):
+    store, item = new_item(home, state=State.ESCALATED, kind="unclear", draft="")
+    monkeypatch.setattr(click, "edit", lambda text=None, **kw: "   ")
+    r = invoke("reply", str(item.id))
+    assert r.exit_code == 1 and store.get(item.id).state == State.ESCALATED
+
+
+def test_reject_drops_commit_and_demotes(ready):
+    orch, item = ready
+    trust._set_level(orch.store, "null_check", 2, 1.0, "trust_promote", {})
+    r = invoke("reject", str(item.id), "--note", "wrong approach")
+    assert r.exit_code == 0, r.output
+    assert orch.store.get(item.id).state == State.REJECTED
+    assert orch.wt_head() == orch.base
+    assert trust.level(orch.store, "null_check") == 1
+    assert any(e.get("note") == "wrong approach" for e in orch.audit("reject"))
+
+
+@pytest.fixture
+def stacked(make_orch):
+    """Two trusted threads on one MR; both implemented, A's commit under B's."""
+    from conftest import FakeRunner, fixture_data
+    data = fixture_data()
+    data["discussions"][1]["notes"][0]["author_id"] = 2
+    appended = lambda wt: (wt / "calc.py").write_text((wt / "calc.py").read_text() + "\n# second\n")
+    from conftest import write_none_fix
+    o = make_orch(data=data, runner=FakeRunner(edits=[write_none_fix, appended]))
+    o.run_once()
+    return o, o.item("d1"), o.item("d2")
+
+
+def test_reject_first_of_stack_leaves_no_old_commits_reachable(stacked):
+    o, a, b = stacked
+    assert (a.state, b.state) == (State.AWAITING_APPROVAL, State.AWAITING_APPROVAL) and b.base_sha == a.commit_sha
+    r = invoke("reject", str(a.id))
+    assert r.exit_code == 0, r.output
+    assert o.wt_head() == a.base_sha
+    b2 = o.store.get(b.id)
+    assert b2.state == State.TRIAGED and b2.commit_sha is None and b2.base_sha == ""
+    # B is planned again: a new commit lands on the clean base; the old commits must be unreachable
+    (o.wt / "new.txt").write_text("x")
+    subprocess.run(["git", "-C", str(o.wt), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(o.wt), "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "new"],
+                   check=True)
+    for old in (a.commit_sha, b.commit_sha):
+        r = subprocess.run(["git", "-C", str(o.wt), "merge-base", "--is-ancestor", old, "HEAD"])
+        assert r.returncode == 1
+
+
+def test_skip_and_retry_reset_the_stack_too(stacked):
+    o, a, b = stacked
+    assert invoke("retry", str(a.id), "--guidance", "again").exit_code == 0
+    assert o.wt_head() == a.base_sha and o.store.get(b.id).state == State.TRIAGED
+
+
+def test_reject_retriages_later_items_and_leaves_others(stacked):
+    o, a, b = stacked
+    store = o.store
+    _, pushed = new_item(o.home, state=State.AWAITING_CI, kind="code_change", discussion="p", commit_sha=o.base)
+    _, esc_plain = new_item(o.home, state=State.ESCALATED, kind="unclear", discussion="e2")
+    _, done = new_item(o.home, state=State.DONE, discussion="c", commit_sha="e" * 40)
+    r = invoke("reject", str(a.id))
+    assert r.exit_code == 0, r.output
+    assert store.get(a.id).state == State.REJECTED and o.wt_head() == a.base_sha
+    got = store.get(b.id)
+    assert (got.state, got.commit_sha, got.approved_sha, got.base_sha) == (State.TRIAGED, None, None, "")
+    assert o.reasons(b.id)[-1] == "stack_reset"
+    for i, st in ((pushed, State.AWAITING_CI), (esc_plain, State.ESCALATED), (done, State.DONE)):
+        assert store.get(i.id).state == st
+    assert store.get(pushed.id).commit_sha == o.base
+
+
+def test_reject_later_item_keeps_the_earlier_one(stacked):
+    o, a, b = stacked
+    assert invoke("reject", str(b.id)).exit_code == 0
+    assert o.wt_head() == a.commit_sha and o.store.get(a.id).state == State.AWAITING_APPROVAL
+
+
+def test_skip_of_pushed_escalated_item_keeps_the_stack(stacked):
+    """I1: a pushed commit is never 'discarded', whatever the item's state."""
+    from mr_agent import delivery
+    o, a, b = stacked
+    delivery.approve(o.store, a, None, o.wt)
+    o.gl.set_pipeline(a.commit_sha, "failed")
+    o.run_once()
+    a = o.store.get(a.id)
+    assert a.state == State.ESCALATED and o.remote_head() == a.commit_sha
+    assert invoke("skip", str(a.id)).exit_code == 0
+    assert o.store.get(a.id).state == State.SKIPPED
+    b = o.store.get(b.id)
+    assert b.state == State.AWAITING_APPROVAL and o.wt_head() == b.commit_sha
+
+
+def test_reply_on_code_item_drops_its_commit(ready, monkeypatch):
+    orch, item = ready
+    monkeypatch.setattr(click, "edit", lambda text=None, **kw: "Not changing this, it is intended.")
+    r = invoke("reply", str(item.id))
+    assert r.exit_code == 0, r.output
+    got = orch.store.get(item.id)
+    assert got.state == State.APPROVED and got.approved_sha is None and got.commit_sha is None
+    assert orch.wt_head() == orch.base
+    orch.run_once()  # reconciliation must not bring the dropped commit back
+    assert orch.wt_head() == orch.base and orch.store.get(item.id).state == State.DONE
+
+
+def test_reject_with_invalid_move_keeps_the_commit(ready):
+    orch, item = ready
+    item.state = State.ESCALATED
+    orch.store.save(item)
+    assert invoke("reject", str(item.id)).exit_code == 1
+    assert orch.wt_head() == item.commit_sha
+
+
+def test_reject_refuses_escalated_item(home):
+    _, item = new_item(home, state=State.ESCALATED)
+    assert invoke("reject", str(item.id)).exit_code == 1
+
+
+def test_retry_stores_guidance_and_resets(home):
+    store, item = new_item(home, state=State.ESCALATED)
+    item.attempts = 2
+    store.save(item)
+    r = invoke("retry", str(item.id), "--guidance", "use the formatter")
+    assert r.exit_code == 0, r.output
+    item = store.get(item.id)
+    assert (item.state, item.guidance, item.attempts) == (State.TRIAGED, "use the formatter", 0)
+
+
+def test_retry_drops_unpushed_commit(ready):
+    orch, item = ready
+    assert invoke("retry", str(item.id), "--guidance", "again").exit_code == 0
+    assert orch.wt_head() == orch.base
+    item = orch.store.get(item.id)
+    assert item.state == State.TRIAGED and item.commit_sha is None
+
+
+def test_retry_requires_guidance(home):
+    _, item = new_item(home)
+    assert invoke("retry", str(item.id)).exit_code != 0
+
+
+def test_skip(home):
+    store, item = new_item(home)
+    assert invoke("skip", str(item.id)).exit_code == 0
+    assert store.get(item.id).state == State.SKIPPED
+
+
+def test_skip_terminal_item_is_an_error(home):
+    _, item = new_item(home, state=State.DONE)
+    assert invoke("skip", str(item.id)).exit_code == 1
+
+
+def test_implement_turns_suggestion_into_code_change(home):
+    store, item = new_item(home, state=State.ESCALATED, kind="optional_suggestion")
+    assert invoke("implement", str(item.id)).exit_code == 0
+    item = store.get(item.id)
+    assert item.state == State.PLANNED and item.plan.kind == "code_change" and item.plan.summary == "sum"
+
+
+def test_implement_without_plan_goes_to_triaged(home):
+    store, item = new_item(home, state=State.ESCALATED, kind="unclear")
+    item.plan = None
+    store.save(item)
+    assert invoke("implement", str(item.id)).exit_code == 0
+    assert store.get(item.id).state == State.TRIAGED
+
+
+def test_implement_refuses_other_escalations(home):
+    _, item = new_item(home, state=State.ESCALATED, kind="code_change")
+    assert invoke("implement", str(item.id)).exit_code == 1
+
+
+def test_pause_then_resume(home):
+    store = Store(home / "state.db")
+    assert invoke("pause").exit_code == 0
+    assert store.get_flag("paused") == "user"
+    store.set_flag("paused", "limit:usd_per_day")  # as set by a limit
+    r = invoke("resume")
+    assert r.exit_code == 0 and not store.get_flag("paused")
+    kinds = [e["kind"] for e in store.audit_log()]
+    assert kinds.count("pause") == 1 and kinds.count("resume") == 1
+    assert [e for e in store.audit_log() if e["kind"] == "resume"][0]["was"] == "limit:usd_per_day"
+
+
+def test_trust_table_lists_every_category(home):
+    out = invoke("trust").output
+    for c in Category:
+        assert c.value in out
+    assert "L1" in out and "consecutive approved-unchanged" in out
+
+
+def test_trust_promote_refuses_when_not_eligible(home):
+    r = invoke("trust", "promote", "rename_typo", input="y\n")
+    assert r.exit_code == 1 and "consecutive" in r.output
+    assert trust.level(Store(home / "state.db"), "rename_typo") == 1
+
+
+def test_trust_promote_asks_for_confirmation(home, monkeypatch):
+    monkeypatch.setattr(trust, "eligibility", lambda store, c: trust.Eligibility(True, 2))
+    monkeypatch.setattr(trust, "promote", lambda store, c: 2)
+    assert invoke("trust", "promote", "rename_typo", input="n\n").exit_code == 1
+    r = invoke("trust", "promote", "rename_typo", input="y\n")
+    assert r.exit_code == 0 and "L2" in r.output
+
+
+def test_trust_promote_unknown_category(home):
+    assert invoke("trust", "promote", "nope", input="y\n").exit_code == 1
+
+
+def test_audit_newest_first_limit_and_redaction(home, monkeypatch):
+    config.save(config.Config(gitlab_url="https://gl.example.com"))
+    monkeypatch.setattr(cli.credentials, "get_token", lambda url: "glpat-SECRETSECRET1234567890")
+    store = Store(home / "state.db")
+    store.audit("note", {"msg": "first"})
+    store.audit("error", {"msg": "token glpat-SECRETSECRET1234567890 leaked"})
+    store.audit("note", {"msg": "third"})
+    out = invoke("audit", "--limit", "2").output
+    assert "SECRETSECRET" not in out and "[redacted]" in out
+    assert "first" not in out and out.index("third") < out.index("[redacted]")
+
+
+def test_retry_refuses_pushed_items(home):
+    store, item = new_item(home, state=State.AWAITING_CI, kind="code_change", commit_sha="c" * 40)
+    r = invoke("retry", str(item.id), "--guidance", "x")
+    assert r.exit_code == 1 and store.get(item.id).state == State.AWAITING_CI
+
+
+def test_retry_on_triaged_item_still_audits(home):
+    store, item = new_item(home, state=State.TRIAGED)
+    assert invoke("retry", str(item.id), "--guidance", "hint").exit_code == 0
+    assert any(e["kind"] == "retry" and e["item"] == item.id for e in store.audit_log())
+    assert store.get(item.id).guidance == "hint"
+
+
+def test_approve_refuses_empty_edited_reply(ready, monkeypatch):
+    orch, item = ready
+    monkeypatch.setattr(click, "edit", lambda text=None, **kw: "  \n")
+    r = invoke("approve", str(item.id), "--edit-reply")
+    assert r.exit_code == 1 and orch.store.get(item.id).state == State.AWAITING_APPROVAL
+
+
+def test_show_redacts_token_and_strips_escapes(home, monkeypatch):
+    from mr_agent.models import ValidationReport
+    token = "glpat-SECRETSECRET1234567890"
+    config.save(config.Config(gitlab_url="https://gl.example.com"))
+    monkeypatch.setattr(cli.credentials, "get_token", lambda url: token)
+    monkeypatch.setattr("mr_agent.cli_common.credentials.get_token", lambda url: token)
+    store, item = new_item(home, kind="code_change")
+    item.plan.summary = f"use {token} here"
+    item.report = ValidationReport(True, True, False, False, "resolves", "ok", f"+key={token}\n+\x1b[2Jevil",
+                                   1, ["a.py"], [])
+    store.save(item)
+    out = invoke("show", str(item.id)).output
+    assert "SECRETSECRET" not in out and out.count("[redacted]") >= 2
+    assert "\x1b" not in out and "evil" in out
+
+
+def test_queue_and_audit_strip_escapes(home):
+    store, item = new_item(home, state=State.ESCALATED)
+    store.audit(
+        "transition", {"item": item.id, "from": "A", "to": "ESCALATED", "reason": "bad\x1b[2Jreason"})
+    store.audit("note", {"msg": "a\x1b[31mred"})
+    assert "\x1b" not in invoke("queue").output and "\x1b" not in invoke("audit").output
+
+
+def test_mutating_commands_wait_for_the_run_lock(home, monkeypatch):
+    from mr_agent.lock import run_lock
+    monkeypatch.setattr("mr_agent.cli_common.LOCK_TIMEOUT_S", 0.2)
+    _, item = new_item(home)
+    cmds = [("approve", str(item.id)), ("reply", str(item.id)), ("reject", str(item.id)),
+            ("retry", str(item.id), "--guidance", "g"), ("skip", str(item.id)), ("implement", str(item.id)),
+            ("trust", "promote", "rename_typo")]
+    with run_lock(home):
+        for c in cmds:
+            r = invoke(*c, input="y\n")
+            assert r.exit_code == 1 and "mid-pass" in r.output, c
+    assert invoke("queue").exit_code == 0  # read-only commands never need the lock
+
+
+def test_pause_and_resume_work_while_a_pass_holds_the_lock(home, monkeypatch):
+    from mr_agent.lock import run_lock
+    monkeypatch.setattr("mr_agent.cli_common.LOCK_TIMEOUT_S", 0.2)
+    store = Store(home / "state.db")
+    with run_lock(home):
+        assert invoke("pause").exit_code == 0
+        assert store.get_flag("paused") == "user"
+        assert invoke("resume").exit_code == 0
+        assert store.get_flag("paused") == ""
+
+
+def test_run_refuses_when_the_agent_sandbox_is_unsupported(home, monkeypatch):
+    from mr_agent.agents import poteto
+
+    def unsupported():
+        raise poteto.SandboxUnavailable("installed claude_agent_sdk lacks sandbox keys")
+
+    config.save(config.Config(gitlab_url="https://gl.example.com",
+                              projects={1: config.ProjectConfig(local_path=str(home))}))
+    monkeypatch.setattr(cli, "check_sandbox_support", unsupported)
+    monkeypatch.setattr(cli, "run_loop", lambda *a, **kw: pytest.fail("must not run"))
+    r = invoke("run", "--once")
+    assert r.exit_code == 1 and "sandbox" in r.output
+
+
+# --- I4: trust demotions are visible ---
+
+def test_approve_edited_reply_demotes_with_message(ready, monkeypatch):
+    orch, item = ready
+    trust._set_level(orch.store, "null_check", 2, 1.0, "trust_promote", {})
+    monkeypatch.setattr(click, "edit", lambda text=None, **kw: "Edited by me")
+    r = invoke("approve", str(item.id), "--edit-reply")
+    assert r.exit_code == 0, r.output
+    assert "trust: null_check demoted to L1 (edited)" in r.output
+    assert trust.level(orch.store, "null_check") == 1
+
+
+def test_reply_on_code_item_demotes_diff_rejected(ready, monkeypatch):
+    orch, item = ready
+    monkeypatch.setattr(click, "edit", lambda text=None, **kw: "We keep this as is.")
+    r = invoke("reply", str(item.id))
+    assert r.exit_code == 0, r.output
+    assert "trust: null_check demoted to L1 (diff_rejected)" in r.output
+    ev = orch.store.conn.execute("SELECT approved_unchanged FROM trust_evidence WHERE item_id=?", (item.id,)).fetchone()
+    assert ev["approved_unchanged"] == 0
+
+
+def test_reject_prints_the_demotion(ready):
+    orch, item = ready
+    trust._set_level(orch.store, "null_check", 2, 1.0, "trust_promote", {})
+    r = invoke("reject", str(item.id))
+    assert "trust: null_check demoted to L1 (rejected)" in r.output
+
+
+def test_show_renders_the_commit_diff_not_the_stored_report(ready):
+    orch, item = ready
+    item.report.diff = "STALE-REPORT-DIFF"
+    orch.store.save(item)
+    out = invoke("show", str(item.id)).output
+    assert "STALE-REPORT-DIFF" not in out and "calc.py" in out
+
+
+def test_approve_rejects_edited_reply_with_mention(ready, monkeypatch):
+    orch, item = ready
+    monkeypatch.setattr(click, "edit", lambda text=None, **kw: "Thanks @bob, done")
+    r = invoke("approve", str(item.id), "--edit-reply")
+    assert r.exit_code == 1 and "not allowed" in r.output
+    assert orch.store.get(item.id).state == State.AWAITING_APPROVAL
+
+
+def test_run_notifications_are_echoed_to_the_terminal(home, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "notify_macos", lambda msg: None)
+    cli._notify("trust: x demoted to L1 (edited)")
+    assert "trust: x demoted to L1 (edited)" in capsys.readouterr().err
