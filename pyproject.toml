@@ -8,6 +8,9 @@ version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = ["claude-agent-sdk", "httpx", "typer", "keyring", "tomli-w"]
 
+[project.scripts]
+mr-agent = "mr_agent.cli:app"
+
 [project.optional-dependencies]
 dev = ["pytest"]
 
