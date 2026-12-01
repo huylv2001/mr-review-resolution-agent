@@ -19,7 +19,8 @@ from mr_agent.config import Config, ProjectConfig
 from mr_agent.delivery import redact
 from mr_agent.gitlab.fake import FakeGitLab
 from mr_agent.gitlab.rest import RestGitLab
-from mr_agent.guards.diff_checks import SIGNATURE, finalize_reply
+from mr_agent.guards.diff_checks import SIGNATURE, finalize_reply, reply_violations
+from mr_agent.guards.secret_scan import secret_scan
 from mr_agent.models import ALLOWED, TERMINAL, Category, State, WorkItem
 from mr_agent.lock import run_lock
 from mr_agent.orchestrator import Context
@@ -182,9 +183,12 @@ def _approve(store: Store, item: WorkItem, edit: bool, reply_only: bool) -> None
             text = edited.strip()
             if not text.removesuffix(SIGNATURE.strip()).strip():
                 fail("The edited reply is empty; nothing was approved.")
+            # early feedback; delivery re-checks the reply before posting
+            problems = reply_violations(finalize_reply(text)) + [f"secret: {v}" for v in secret_scan([text], known_secrets())]
+            if problems:
+                fail("The edited reply is not allowed: " + "; ".join(problems))
     try:
-        delivery.approve(store, item, text, _worktree(item), reply_only=reply_only, notify=typer.echo,
-                         secrets=known_secrets())
+        delivery.approve(store, item, text, _worktree(item), reply_only=reply_only, notify=typer.echo)
     except (ValueError, subprocess.CalledProcessError) as e:
         fail(f"Cannot approve item {item.id}: {e}")
     typer.echo(f"Item {item.id} approved. It will be delivered on the next pass of `mr-agent run`.")

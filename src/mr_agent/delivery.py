@@ -40,7 +40,7 @@ _NO_DIFF_HASH = hashlib.sha256(b"").hexdigest()
 
 
 def approve(store: Store, item: WorkItem, reply_text: str | None, wt: Path, reply_only: bool = False,
-            notify: Callable[[str], None] | None = None, secrets: list[str] | None = None) -> WorkItem:
+            notify: Callable[[str], None] | None = None) -> WorkItem:
     """Record what the human approved: the final reply and the item's own validated commit.
 
     `reply_text` None keeps the draft. The diff hash covers base_sha..approved_sha, commit to commit.
@@ -55,10 +55,6 @@ def approve(store: Store, item: WorkItem, reply_text: str | None, wt: Path, repl
     reply_only = reply_only or (item.plan is not None and item.plan.kind != "code_change")
     if not final.removesuffix(SIGNATURE).strip() and (reply_only or item.plan is None):
         raise ValueError("cannot approve an empty reply for a reply-only item")
-    if reply_text is not None and final != draft:  # an edited reply is checked now, not only at delivery
-        problems = reply_violations(final) + [f"secret: {v}" for v in secret_scan([final], secrets or [])]
-        if problems:
-            raise ValueError("the edited reply is not allowed: " + "; ".join(problems))
     if reply_only:
         item.approved_sha, item.diff_hash = None, _NO_DIFF_HASH
     else:
