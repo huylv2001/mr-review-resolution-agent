@@ -1,0 +1,298 @@
+"""Orchestrator (spec §5.2, §5.9): drives one MR's work items through the state machine.
+
+One worktree per MR; threads are processed sequentially by item id, each code change as one stacked commit
+whose base_sha is the worktree HEAD when the item starts implementing. Nothing here talks to GitLab on the
+user's behalf: approved items are handed to delivery.deliver_step.
+"""
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from mr_agent import config, credentials, delivery, policy, trust, worktree as wtm
+from mr_agent.agents.poteto import implement
+from mr_agent.agents.resolution import render_comment, resolve_comment
+from mr_agent.agents.runner import AgentRunner
+from mr_agent.config import Config, PolicyConfig, ProjectConfig
+from mr_agent.gitlab.base import GitLabClient
+from mr_agent.guards.diff_checks import reply_violations
+from mr_agent.guards.secret_scan import added_lines, delivery_secrets, secret_scan
+from mr_agent.models import TERMINAL, Discussion, MergeRequest, State, ValidationReport, WorkItem
+from mr_agent.store import Store
+from mr_agent.validation import build_report, run_checks
+
+WORK_STATES = {State.NEW, State.TRIAGED, State.PLANNED, State.IMPLEMENTING, State.VALIDATING}
+DELIVERY_STATES = {State.APPROVED, State.DELIVERED, State.AWAITING_CI}
+CONTEXT_LINES = 20
+REVERT_WINDOW_S = 14 * 86400
+_ITEM_TRAILER = "mr-agent-item:"
+
+
+@dataclass
+class Context:
+    gl: GitLabClient
+    store: Store
+    cfg: Config
+    runner: AgentRunner
+    now: Callable[[], float]
+    notify: Callable[[str], None]
+    home: Path | None = None  # defaults to config.home()
+    token_provider: Callable[[], str] | None = None  # defaults to the keychain
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+
+    def token(self) -> str:
+        return self.token_provider() if self.token_provider else credentials.get_token(self.cfg.gitlab_url) or ""
+
+    def secrets(self) -> list[str]:
+        return delivery_secrets(self.token())
+
+
+class _Paused(Exception):
+    """The daily AI budget ran out; stop processing until the user resumes."""
+
+
+def commit_message(item: WorkItem) -> str:
+    return f"mr-agent: address review thread {item.discussion_id}\n\n{_ITEM_TRAILER} {item.id}\n"
+
+
+async def process_mr(ctx: Context, mr: MergeRequest) -> None:
+    """Advance every non-terminal item of the MR: agent work in id order, then delivery, then revert checks."""
+    store = ctx.store
+    project = ctx.cfg.projects.get(mr.project_id)
+    if store.get_flag("paused") or project is None:
+        return
+    mine = [i for i in store.list() if (i.project_id, i.mr_iid) == (mr.project_id, mr.iid)]
+    active = [i for i in mine if i.state not in TERMINAL]
+    reverts = _revert_candidates(ctx, mine)
+    if not active and not reverts:
+        return
+    try:
+        wt = wtm.ensure_worktree(project, mr, ctx.home or config.home())
+    except wtm.WorktreeDiverged as e:
+        for item in active:
+            if item.state != State.ESCALATED:
+                _escalate(ctx, item, f"worktree diverged: {e}")
+        return
+
+    discussions = {d.id: d for d in ctx.gl.list_discussions(mr.project_id, mr.iid)}
+    for item in active:
+        item = store.get(item.id)
+        if item.state in WORK_STATES:
+            try:
+                await _run_item(ctx, mr, project, wt, item, discussions.get(item.discussion_id))
+            except _Paused:
+                return
+    for item in store.list(DELIVERY_STATES):
+        if (item.project_id, item.mr_iid) == (mr.project_id, mr.iid):
+            _deliver(ctx, mr, wt, item)
+    _check_reverts(ctx, mr, wt, reverts)
+
+
+# --- agent work: NEW -> ... -> AWAITING_APPROVAL / APPROVED / ESCALATED ---
+
+async def _run_item(ctx, mr, project, wt, item, discussion) -> None:
+    try:
+        await asyncio.wait_for(_advance(ctx, mr, project, wt, item, discussion), timeout=ctx.cfg.thread_timeout_s)
+    except TimeoutError:
+        item = ctx.store.get(item.id)
+        if item.state not in WORK_STATES:
+            return
+        if item.state in (State.IMPLEMENTING, State.VALIDATING):
+            wtm.reset_to(wt, item.base_sha)
+        ctx.store.transition(item, State.FAILED, "timeout")
+        ctx.notify(f"mr-agent: !{item.mr_iid} thread {item.discussion_id} timed out")
+
+
+async def _advance(ctx, mr, project, wt, item: WorkItem, discussion: Discussion | None) -> None:
+    store = ctx.store
+    if discussion is None:
+        store.transition(item, State.SKIPPED, "discussion_gone")
+        return
+    if item.state in (State.IMPLEMENTING, State.VALIDATING) and item.plan and item.plan.kind == "code_change":
+        _resume_interrupted(ctx, wt, item)
+    if item.state == State.NEW:
+        store.transition(item, State.TRIAGED, "triaged")
+    if item.state == State.TRIAGED:
+        await _plan(ctx, mr, wt, item, discussion)
+        if item.state != State.PLANNED:
+            return
+    if item.plan.kind != "code_change":
+        _reply_only(ctx, project, wt, item)
+        return
+    if item.state == State.PLANNED:
+        _budget(ctx)
+        item.base_sha, item.commit_sha, item.approved_sha, item.attempts = wtm.head(wt), None, None, 0
+        store.transition(item, State.IMPLEMENTING, "implementing")
+    while item.state == State.IMPLEMENTING:
+        await _implement_and_validate(ctx, project, wt, item, discussion)
+
+
+def _resume_interrupted(ctx, wt, item: WorkItem) -> None:
+    """An item found mid-implementation was interrupted (crash/restart). Uncommitted edits are already gone
+    (ensure_worktree). Drop its own orphan commit if it got that far; if anything else moved HEAD, re-plan."""
+    head = wtm.head(wt)
+    if head != item.base_sha:
+        parents, message = wtm.parents_and_message(wt, head)
+        if parents == [item.base_sha] and f"{_ITEM_TRAILER} {item.id}" in message.splitlines():
+            wtm.reset_to(wt, item.base_sha)
+        else:
+            ctx.store.transition(item, State.TRIAGED, "base_moved")
+            return
+    if item.state == State.VALIDATING:
+        ctx.store.transition(item, State.IMPLEMENTING, "resumed")
+
+
+async def _plan(ctx, mr, wt, item, discussion) -> None:
+    budget = _budget(ctx)
+    plan, cost = await resolve_comment(ctx.runner, mr, discussion, _code_context(wt, discussion), item.guidance,
+                                       ctx.cfg, budget, wt=wt)
+    ctx.store.add_cost(cost)
+    if plan is None:
+        _escalate(ctx, item, "resolution agent returned no plan")
+        return
+    item.plan, item.category = plan, plan.category
+    ctx.store.transition(item, State.PLANNED, f"plan: {plan.kind}")
+
+
+def _reply_only(ctx, project, wt, item) -> None:
+    """Questions (and unclear/optional comments) never touch code: decide on an empty-diff report."""
+    if item.state == State.PLANNED:
+        ctx.store.transition(item, State.IMPLEMENTING, "reply only: no code change")
+    if item.state == State.IMPLEMENTING:
+        ctx.store.transition(item, State.VALIDATING, "reply only: no code change")
+    draft = item.plan.draft_reply
+    violations = reply_violations(draft) + _reply_secrets(ctx, draft)
+    if item.plan.kind == "question" and not draft.strip():
+        violations.append("reply is empty")
+    report = ValidationReport(build_ok=True, tests_ok=True, flaky=False, lint_only=False,
+                              reviewer_verdict="resolves", reviewer_notes="reply only: no code change", diff="",
+                              lines_changed=0, files_changed=[], violations=violations)
+    _decide(ctx, project, wt, item, report)
+
+
+async def _implement_and_validate(ctx, project, wt, item, discussion) -> None:
+    budget = _budget(ctx)
+    out, cost = await implement(ctx.runner, wt, item.plan, render_comment(discussion), ctx.cfg, budget)
+    ctx.store.add_cost(cost)
+    ctx.store.transition(item, State.VALIDATING, "implemented")
+    checks = run_checks(wt, project, ctx.cfg.thread_timeout_s)
+    report = build_report(wt, item.base_sha, item.plan, out or {}, checks, ctx.cfg)
+    report.violations += _agent_violations(out) + _reply_secrets(ctx, item.plan.draft_reply)
+    report.violations += [f"diff: {v}" for v in secret_scan([added_lines(report.diff)], ctx.secrets())]
+    if not report.files_changed:
+        report.violations.append("no changes were made")
+    _decide(ctx, project, wt, item, report)
+
+
+def _agent_violations(out: dict | None) -> list[str]:
+    if out is None:
+        return ["implementation agent returned no result"]
+    violations = []
+    if out.get("tester_modified"):
+        violations.append("tester modified the worktree")
+    if out.get("tester_ran") is False:
+        violations.append("tester did not run")
+    return violations
+
+
+def _reply_secrets(ctx, draft: str) -> list[str]:
+    return [f"reply: {v}" for v in secret_scan([draft], ctx.secrets())]
+
+
+def _decide(ctx, project, wt, item: WorkItem, report: ValidationReport) -> None:
+    store, code = ctx.store, item.plan.kind == "code_change"
+    level = trust.level(store, str(item.plan.category))
+    d = policy.decide(item.plan, report, _policy_cfg(ctx.cfg, project), level, item.attempts)
+    item.report, item.decision = report, d
+    reason = "; ".join(d.reasons)
+    if d.action in ("retry", "escalate") and code:
+        wtm.reset_to(wt, item.base_sha)  # the attempt is not kept; the next item stacks on a clean base
+    if d.action == "retry":
+        item.attempts += 1
+        store.transition(item, State.IMPLEMENTING, reason)
+        return
+    if d.action == "escalate":
+        _escalate(ctx, item, reason)
+        return
+    if code:
+        item.commit_sha = wtm.commit(wt, commit_message(item))
+    if d.action == "require_approval":
+        store.transition(item, State.AWAITING_APPROVAL, reason)
+        ctx.notify(f"mr-agent: !{item.mr_iid} thread {item.discussion_id} awaiting approval (item {item.id})")
+        return
+    store.audit("auto_deliver", {"item": item.id, "reason": reason})
+    delivery.approve(store, item, reply_text=item.plan.draft_reply, wt=wt)
+
+
+def _policy_cfg(cfg: Config, project: ProjectConfig) -> PolicyConfig:
+    return PolicyConfig(**{**asdict(cfg.policy), **project.policy_overrides})
+
+
+def _budget(ctx) -> float:
+    """Remaining USD for today's agent calls; pauses (and raises _Paused) once the daily limit is used up."""
+    remaining = ctx.cfg.limits.usd_per_day - ctx.store.cost_today()
+    if remaining <= 0:
+        ctx.store.set_flag("paused", "limit:usd_per_day")
+        ctx.store.audit("paused", {"reason": "limit:usd_per_day"})
+        ctx.notify("mr-agent paused: daily AI budget used up (mr-agent resume to continue)")
+        raise _Paused
+    return remaining
+
+
+def _code_context(wt: Path, d: Discussion) -> str:
+    """Lines around the commented line, read from the worktree only."""
+    if not d.path:
+        return ""
+    root = wt.resolve()
+    p = (root / d.path).resolve()
+    if not p.is_relative_to(root) or not p.is_file():
+        return ""
+    lines = p.read_text(errors="replace").splitlines()
+    lo = max(0, (d.line or 1) - 1 - CONTEXT_LINES)
+    return "\n".join(f"{n}: {line}" for n, line in enumerate(lines[lo:lo + 2 * CONTEXT_LINES + 1], start=lo + 1))
+
+
+def _escalate(ctx, item: WorkItem, reason: str) -> None:
+    ctx.store.transition(item, State.ESCALATED, reason)
+    ctx.notify(f"mr-agent: !{item.mr_iid} thread {item.discussion_id} escalated: {reason[:120]}")
+
+
+# --- delivery and after-delivery checks ---
+
+def _deliver(ctx, mr, wt, item: WorkItem) -> None:
+    """Run delivery steps until the item stops moving (APPROVED -> AWAITING_CI -> DONE can happen in one pass)."""
+    while item.state in DELIVERY_STATES and not _waits_for_earlier_commit(ctx, wt, item):
+        before = item.state
+        item = delivery.deliver_step(ctx.gl, ctx.store, item, ctx.cfg, wt, ctx.now(),
+                                     token_provider=ctx.token_provider)
+        if item.state == before:
+            return
+        if item.state in (State.ESCALATED, State.AWAITING_APPROVAL):
+            ctx.notify(f"mr-agent: !{item.mr_iid} thread {item.discussion_id} needs you: {item.state.value}")
+
+
+def _waits_for_earlier_commit(ctx, wt, item: WorkItem) -> bool:
+    """A stacked commit is pushed only after the commits below it: its base is ahead of the remote branch."""
+    if item.state != State.APPROVED or item.approved_sha is None:
+        return False
+    remote = ctx.gl.get_mr(item.project_id, item.mr_iid).sha
+    return remote != item.base_sha and wtm.is_ancestor(wt, remote, item.base_sha)
+
+
+def _revert_candidates(ctx, items: list[WorkItem]) -> list[WorkItem]:
+    log = ctx.store.audit_log()
+    done_at = {e["item"]: e["ts"] for e in log if e["kind"] == "transition" and e["to"] == State.DONE.value}
+    seen = {e["item"] for e in log if e["kind"] == "reverted"}
+    now = ctx.now()
+    return [i for i in items if i.state == State.DONE and i.approved_sha and i.id not in seen
+            and now - done_at.get(i.id, 0) <= REVERT_WINDOW_S]
+
+
+def _check_reverts(ctx, mr, wt, items: list[WorkItem]) -> None:
+    for item in items:
+        if wtm.is_reverted(wt, item.approved_sha, mr.source_branch):
+            trust.mark(ctx.store, item.id, "reverted", True)
+            trust.demote(ctx.store, str(item.category or "other"), "reverted")
+            ctx.store.audit("reverted", {"item": item.id, "sha": item.approved_sha})  # dedupe marker

@@ -1,0 +1,363 @@
+import asyncio
+import shlex
+import subprocess
+import time
+
+import pytest
+from conftest import CODE_PLAN, NONE_FIX, TOKEN, FakeRunner, fixture_data, write_none_fix
+
+from mr_agent import delivery, orchestrator, scheduler, trust, worktree as wtm
+from mr_agent.gitlab.base import AuthError
+from mr_agent.models import Category, State
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def set_level(store, category, level):
+    trust._set_level(store, category, level, time.time(), "test_level", {})
+
+
+def evidence(store, item_id):
+    return store.conn.execute("SELECT * FROM trust_evidence WHERE item_id=?", (item_id,)).fetchone()
+
+
+def demotes(o, reason):
+    return [e for e in o.audit("trust_demote") if e["reason"] == reason]
+
+
+def deliver_d1(o):
+    """Drive d1 through approval to DONE."""
+    o.run_once()
+    item = delivery.approve(o.store, o.item("d1"), None, o.wt)
+    o.gl.set_pipeline(item.commit_sha, "success")
+    o.run_once()
+    assert o.item("d1").state == State.DONE
+    return o.item("d1")
+
+
+# --- carry 1: collect, then process each MR ---
+
+def test_pass_collects_before_processing(orch, monkeypatch):
+    order = []
+    real_collect, real_process = scheduler.collect, scheduler.process_mr
+    monkeypatch.setattr(scheduler, "collect", lambda *a, **kw: (order.append("collect"), real_collect(*a, **kw))[1])
+
+    async def process(ctx, mr):
+        order.append(("process", mr.iid))
+        await real_process(ctx, mr)
+
+    monkeypatch.setattr(scheduler, "process_mr", process)
+    orch.run_once()
+    assert order == ["collect", ("process", 7)]
+
+
+# --- carry 2: reopened DONE thread ---
+
+def test_reopened_thread_marks_and_demotes(orch):
+    item = orch.store.upsert_item(1, 7, "d1", 101, base_sha=orch.base)
+    item.state, item.category = State.DONE, Category.null_check
+    orch.store.save(item)
+    trust.record(orch.store, item.id, "null_check", True, "1!7")
+    set_level(orch.store, "null_check", 2)
+    orch.run_once()
+    assert evidence(orch.store, item.id)["reopened"] == 1
+    assert trust.level(orch.store, "null_check") == 1 and len(demotes(orch, "reopened")) == 1
+    assert orch.item("d1").id != item.id  # a new round was started
+
+
+# --- carry 3: diverged worktree ---
+
+def test_worktree_diverged_escalates(orch, monkeypatch):
+    def boom(*a, **kw):
+        raise wtm.WorktreeDiverged("mr-agent/1-7 diverged from origin/feature/x")
+
+    monkeypatch.setattr(orchestrator.wtm, "ensure_worktree", boom)
+    orch.run_once()
+    item = orch.item("d1")
+    assert item.state == State.ESCALATED
+    assert orch.reasons(item.id)[-1].startswith("worktree diverged: ")
+    assert orch.runner.calls == []
+
+
+# --- carry 4: resolution call ---
+
+def test_resolution_reads_worktree_and_guidance(orch):
+    item = orch.store.upsert_item(1, 7, "d1", 101, base_sha=orch.base)
+    item.guidance = "use `or 0`"
+    orch.store.save(item)
+    orch.run_once()
+    _, prompt, options = orch.runner.calls[0]
+    assert options.cwd == orch.wt
+    assert "Guidance from the MR author (trusted): use `or 0`" in prompt
+    assert "return a + b" in prompt  # code context read from the worktree
+    item = orch.item("d1")
+    assert item.plan.kind == "code_change" and item.category == Category.null_check
+
+
+def test_code_context_never_reads_outside_worktree(orch, tmp_path):
+    (tmp_path / "outside.txt").write_text("SECRET-OUTSIDE\n")
+    data = fixture_data()
+    data["discussions"][0]["path"] = "../../outside.txt"
+    from mr_agent.gitlab.fake import FakeGitLab
+    orch.gl = orch.ctx.gl = FakeGitLab(data, orch.remote)
+    orch.run_once()
+    assert "SECRET-OUTSIDE" not in orch.runner.calls[0][1]
+
+
+# --- carry 5: stacked commits per thread, delivered in order ---
+
+def add_sub(wt):
+    (wt / "calc.py").write_text((wt / "calc.py").read_text() + "\n\ndef sub(a, b):\n    return a - b\n")
+
+
+def test_stacked_items_each_cover_own_commit(make_orch):
+    data = fixture_data()
+    data["discussions"].append({"id": "d5", "resolvable": True, "resolved": False, "path": "calc.py", "line": 1,
+                                "notes": [{"id": 106, "author_id": 2, "body": "Add sub().",
+                                           "created_at": "2026-12-01T09:20:00Z"}]})
+    o = make_orch(data=data, runner=FakeRunner(edits=[write_none_fix, add_sub]))
+    o.run_once()
+    i1, i5 = o.item("d1"), o.item("d5")
+    assert i1.state == i5.state == State.AWAITING_APPROVAL
+    assert i1.base_sha == o.base and i5.base_sha == i1.commit_sha and o.wt_head() == i5.commit_sha
+    assert "+def sub" in i5.report.diff and "+    return (a or 0)" not in i5.report.diff
+
+    delivery.approve(o.store, i5, None, o.wt)  # the later item alone must wait for the earlier one
+    o.run_once()
+    assert o.item("d5").state == State.APPROVED and o.remote_head() == o.base
+
+    delivery.approve(o.store, o.item("d1"), None, o.wt)
+    for sha in (i1.commit_sha, i5.commit_sha):
+        o.gl.set_pipeline(sha, "success")
+    o.run_once()
+    assert o.item("d1").state == o.item("d5").state == State.DONE
+    assert o.remote_head() == i5.commit_sha
+
+
+# --- carry 6: tester flags ---
+
+@pytest.mark.parametrize("tester,violation", [("skip", "tester did not run"),
+                                              ("modified", "tester modified the worktree")])
+def test_tester_flags_escalate(make_orch, tester, violation):
+    o = make_orch(runner=FakeRunner(tester=tester))
+    o.run_once()
+    item = o.item("d1")
+    assert item.state == State.ESCALATED and violation in item.report.violations
+    assert item.commit_sha is None and o.wt_head() == o.base
+    assert (o.wt / "calc.py").read_text() == "def add(a, b):\n    return a + b\n"  # attempt discarded
+
+
+# --- carry 7: early secret scan ---
+
+def leak_token(wt):
+    (wt / "calc.py").write_text(NONE_FIX + f"KEY = '{TOKEN}'\n")
+
+
+@pytest.mark.parametrize("runner_kw", [{"edits": [leak_token]},
+                                       {"plans": [{**CODE_PLAN, "draft_reply": f"token {TOKEN}"}]}])
+def test_secret_in_diff_or_reply_escalates_before_commit(make_orch, runner_kw):
+    o = make_orch(runner=FakeRunner(**runner_kw))
+    o.run_once()
+    item = o.item("d1")
+    assert item.state == State.ESCALATED
+    assert any("secret" in v or "token" in v for v in item.report.violations)
+    assert o.wt_head() == o.base and o.gl.calls == [] and o.audit("push") == []
+
+
+# --- carry 8: decisions ---
+
+def test_auto_deliver_approves_records_trust_and_pushes(orch):
+    set_level(orch.store, "null_check", 2)
+    orch.run_once()
+    item = orch.item("d1")
+    assert item.state == State.AWAITING_CI
+    assert item.approved_sha == item.commit_sha == orch.remote_head()
+    assert evidence(orch.store, item.id)["approved_unchanged"] == 1
+
+
+def test_retry_reimplements_then_requires_approval(make_orch, tmp_path):
+    marker = tmp_path / "lint_ok"
+
+    def second_attempt(wt):
+        write_none_fix(wt)
+        marker.write_text("ok")
+
+    o = make_orch(runner=FakeRunner(edits=[write_none_fix, second_attempt]),
+                  project={"lint_cmd": f"test -f {shlex.quote(str(marker))}"})
+    o.run_once()
+    item = o.item("d1")
+    assert o.runner.kinds() == ["resolve", "implement", "implement"]
+    assert item.state == State.AWAITING_APPROVAL and item.attempts == 1
+    assert git(o.wt, "rev-parse", f"{item.commit_sha}^") == o.base  # one commit, first attempt discarded
+
+
+# --- carry 9: reply-only items ---
+
+QUESTION = {"kind": "question", "category": "answer_question", "ui_signal": False, "summary": "answer",
+            "steps": [], "files": [], "draft_reply": "add() returns the sum of both arguments."}
+
+
+def test_question_is_reply_only_end_to_end(make_orch):
+    o = make_orch(runner=FakeRunner(plans=[QUESTION]))
+    o.run_once()
+    item = o.item("d1")
+    assert item.state == State.AWAITING_APPROVAL and item.commit_sha is None
+    assert item.report.diff == "" and o.runner.kinds() == ["resolve"]
+    delivery.approve(o.store, item, None, o.wt)
+    o.run_once()
+    assert o.item("d1").state == State.DONE
+    assert [c[0] for c in o.gl.calls] == ["reply", "resolve"]
+    assert o.remote_head() == o.base and o.audit("push") == []
+
+
+def test_question_with_empty_reply_escalates(make_orch):
+    o = make_orch(runner=FakeRunner(plans=[{**QUESTION, "draft_reply": " "}]))
+    o.run_once()
+    assert o.item("d1").state == State.ESCALATED
+
+
+# --- carry 10: budget ---
+
+def test_daily_budget_pauses(orch):
+    orch.store.add_cost(20.0)
+    orch.run_once()
+    assert orch.store.get_flag("paused") == "limit:usd_per_day"
+    assert orch.runner.calls == [] and orch.item("d1").state == State.TRIAGED
+    assert any("paused" in n for n in orch.notes)
+
+
+def test_budget_exhausted_between_agent_calls(make_orch):
+    o = make_orch(runner=FakeRunner(cost=25.0))
+    o.run_once()
+    assert o.runner.kinds() == ["resolve"]
+    assert o.store.cost_today() == 25.0 and o.store.get_flag("paused") == "limit:usd_per_day"
+    assert o.item("d1").state == State.PLANNED
+
+
+def test_budget_passed_to_agent_and_costs_recorded(orch):
+    orch.store.add_cost(15.0)
+    orch.run_once()
+    assert [c[2].max_budget_usd for c in orch.runner.calls] == [pytest.approx(5.0), pytest.approx(4.9)]
+    assert orch.store.cost_today() == pytest.approx(15.2)
+
+
+def test_paused_flag_stops_all_processing(orch):
+    orch.store.set_flag("paused", "manual")
+    orch.run_once()
+    assert orch.runner.calls == [] and orch.item("d1").state == State.NEW
+
+
+# --- carry 11: per-thread timeout ---
+
+def test_thread_timeout_fails_item(make_orch):
+    o = make_orch(runner=FakeRunner(delay=5), thread_timeout_s=0.2)
+    o.run_once()
+    item = o.item("d1")
+    assert item.state == State.FAILED and o.reasons(item.id)[-1] == "timeout"
+
+
+# --- carry 12: reverted commits ---
+
+def test_reverted_commit_marks_and_demotes_once(orch):
+    item = deliver_d1(orch)
+    set_level(orch.store, "null_check", 2)
+    git(orch.clone, "pull", "-q", "origin", "feature/x")
+    git(orch.clone, "revert", "--no-edit", item.commit_sha)
+    git(orch.clone, "push", "-q", "origin", "feature/x")
+    orch.run_once()
+    orch.run_once()
+    assert evidence(orch.store, item.id)["reverted"] == 1
+    assert trust.level(orch.store, "null_check") == 1 and len(demotes(orch, "reverted")) == 1
+
+
+def test_not_reverted_leaves_trust_alone(orch):
+    item = deliver_d1(orch)
+    orch.run_once()
+    assert evidence(orch.store, item.id)["reverted"] is None and demotes(orch, "reverted") == []
+
+
+# --- carry 13: errors ---
+
+class StopLoop(Exception):
+    pass
+
+
+def test_loop_survives_auth_error(orch, monkeypatch):
+    real_user, calls, sleeps = orch.gl.current_user, [], []
+
+    def current_user():
+        calls.append(1)
+        if len(calls) <= 2:
+            raise AuthError("401")
+        return real_user()
+
+    async def sleep(s):
+        sleeps.append(s)
+        if len(sleeps) == 3:
+            raise StopLoop
+
+    monkeypatch.setattr(orch.gl, "current_user", current_user)
+    orch.ctx.sleep = sleep
+    with pytest.raises(StopLoop):
+        asyncio.run(scheduler.run_loop(orch.ctx, once=False))
+    assert sleeps == [orch.cfg.poll_seconds] * 3
+    assert len([n for n in orch.notes if "GitLab" in n]) == 1  # reported once per outage
+    assert orch.item("d1").state == State.AWAITING_APPROVAL  # third pass worked
+
+
+def test_error_in_one_mr_is_audited_and_next_mr_runs(orch, monkeypatch):
+    mr = orch.gl.get_mr(1, 7)
+    broken = orch.gl.get_mr(1, 7)
+    broken.iid = 8
+    monkeypatch.setattr(orch.gl, "list_open_mrs", lambda *a: [broken, mr])
+    real_discussions = orch.gl.list_discussions
+    monkeypatch.setattr(orch.gl, "list_discussions", lambda p, iid: [] if iid == 8 else real_discussions(p, iid))
+    real = scheduler.process_mr
+
+    async def process(ctx, m):
+        if m.iid == 8:
+            raise RuntimeError(f"boom {TOKEN}")
+        await real(ctx, m)
+
+    monkeypatch.setattr(scheduler, "process_mr", process)
+    orch.run_once()
+    errors = orch.audit("error")
+    assert len(errors) == 1 and errors[0]["mr"] == 8
+    assert TOKEN not in errors[0]["error"] and "boom [redacted]" in errors[0]["error"]
+    assert orch.item("d1").state == State.AWAITING_APPROVAL
+
+
+# --- resume after a crash ---
+
+def test_interrupted_item_drops_its_orphan_commit(orch):
+    orch.run_once()  # creates the worktree; item reaches AWAITING_APPROVAL
+    first = orch.item("d1")
+    git(orch.wt, "reset", "-q", "--hard", orch.base)  # pretend the crash happened before approval
+    item = orch.store.upsert_item(1, 7, "d1", 101, base_sha=orch.base)
+    item.state, item.base_sha, item.commit_sha = State.VALIDATING, orch.base, None
+    item.plan = first.plan
+    orch.store.save(item)
+    write_none_fix(orch.wt)
+    wtm.commit(orch.wt, orchestrator.commit_message(item))  # committed, but the crash lost commit_sha
+    orch.run_once()
+    item = orch.item("d1")
+    assert item.state == State.AWAITING_APPROVAL
+    assert git(orch.wt, "rev-parse", f"{item.commit_sha}^") == orch.base
+
+
+# --- carry 14: notify ---
+
+def test_notify_macos_uses_osascript_and_ignores_failures(monkeypatch):
+    seen = []
+    monkeypatch.setattr(scheduler.subprocess, "run", lambda argv, **kw: seen.append(argv))
+    scheduler.notify_macos('say "hi" \\ there')
+    assert seen[0][:2] == ["osascript", "-e"]
+    assert 'display notification "say \\"hi\\" \\\\ there"' in seen[0][2]
+
+    def fail(argv, **kw):
+        raise FileNotFoundError("osascript")
+
+    monkeypatch.setattr(scheduler.subprocess, "run", fail)
+    scheduler.notify_macos("x")  # does not raise

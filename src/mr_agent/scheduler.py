@@ -1,0 +1,67 @@
+"""Polling scheduler (spec §5.7): each pass collects every MR's threads, then processes the MRs one by one."""
+from __future__ import annotations
+
+import subprocess
+import sys
+
+from mr_agent import trust
+from mr_agent.collector import collect
+from mr_agent.delivery import redact
+from mr_agent.gitlab.base import AuthError
+from mr_agent.models import WorkItem
+from mr_agent.orchestrator import Context, process_mr
+
+AUTH_MESSAGE = "mr-agent: GitLab rejected the token - run `mr-agent setup`"
+
+
+def notify_macos(msg: str) -> None:
+    """Best-effort macOS notification; any failure is ignored."""
+    text = " ".join(msg.split()).replace("\\", "\\\\").replace('"', '\\"')
+    try:
+        subprocess.run(["osascript", "-e", f'display notification "{text}" with title "mr-agent"'],
+                       capture_output=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def _on_reopened(ctx: Context, item: WorkItem) -> None:
+    trust.mark(ctx.store, item.id, "reopened", True)
+    if item.category is not None:
+        trust.demote(ctx.store, str(item.category), "reopened")
+
+
+async def run_pass(ctx: Context) -> None:
+    """One round. Collect finishes for all MRs before any delivery (collector assumes DONE => resolved)."""
+    me = ctx.gl.current_user()
+    collect(ctx.gl, ctx.store, ctx.cfg, me, on_reopened=lambda item: _on_reopened(ctx, item))
+    for mr in ctx.gl.list_open_mrs(me.id if ctx.cfg.only_own_mrs else None, list(ctx.cfg.projects)):
+        if ctx.store.get_flag("paused"):
+            return
+        try:
+            await process_mr(ctx, mr)
+        except AuthError:
+            raise
+        except Exception as e:  # one broken MR must not stop the others
+            try:
+                secrets = ctx.secrets()
+            except Exception:
+                secrets = []
+            ctx.store.audit("error", {"project": mr.project_id, "mr": mr.iid,
+                                      "error": redact(f"{type(e).__name__}: {e}", secrets)[:500]})
+
+
+async def run_loop(ctx: Context, once: bool) -> None:
+    """Run passes every poll_seconds. An auth failure ends the pass and is reported once per outage."""
+    auth_reported = False
+    while True:
+        try:
+            await run_pass(ctx)
+            auth_reported = False
+        except AuthError:
+            if not auth_reported:
+                print(AUTH_MESSAGE, file=sys.stderr)
+                ctx.notify(AUTH_MESSAGE)
+                auth_reported = True
+        if once:
+            return
+        await ctx.sleep(ctx.cfg.poll_seconds)

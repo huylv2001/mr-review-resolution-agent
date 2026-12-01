@@ -27,7 +27,7 @@ class WorktreeDiverged(Exception):
     """The MR's branch has local work that conflicts with origin; a human must resolve it."""
 
 
-def _is_ancestor(cwd: Path | str, a: str, b: str) -> bool:
+def is_ancestor(cwd: Path | str, a: str, b: str) -> bool:
     return _git(cwd, "merge-base", "--is-ancestor", a, b, check=False).returncode == 0
 
 
@@ -45,9 +45,9 @@ def ensure_worktree(project: ProjectConfig, mr: MergeRequest, home: Path) -> Pat
             _git(wt, "reset", "--hard", "HEAD")
             _git(wt, "clean", "-fd")
         _git(wt, "fetch", "origin", mr.source_branch)
-        if _is_ancestor(wt, "HEAD", remote):
+        if is_ancestor(wt, "HEAD", remote):
             _git(wt, "merge", "--ff-only", remote)
-        elif not _is_ancestor(wt, remote, "HEAD"):
+        elif not is_ancestor(wt, remote, "HEAD"):
             raise WorktreeDiverged(f"{branch} diverged from {remote}")
         return wt
     _git(clone, "worktree", "prune")
@@ -97,6 +97,22 @@ def commit(wt: Path, message: str) -> str:
     _git(wt, "add", "-A")
     _git(wt, *_NO_HOOKS, "commit", "-m", message)
     return _git(wt, "rev-parse", "HEAD").stdout.strip()
+
+
+def head(wt: Path) -> str:
+    return _git(wt, "rev-parse", "HEAD").stdout.strip()
+
+
+def reset_to(wt: Path, sha: str) -> None:
+    """Move the branch to sha and drop every uncommitted or untracked change (a discarded agent attempt)."""
+    _git(wt, "reset", "--hard", sha)
+    _git(wt, "clean", "-fd")
+
+
+def parents_and_message(wt: Path, sha: str) -> tuple[list[str], str]:
+    out = _git(wt, "show", "-s", "--format=%P%n%B", sha).stdout
+    parents, _, message = out.partition("\n")
+    return parents.split(), message
 
 
 def drop_commit(wt: Path, sha: str) -> bool:

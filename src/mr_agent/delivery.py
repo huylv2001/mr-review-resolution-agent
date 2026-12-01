@@ -35,18 +35,27 @@ def _mr_key(item: WorkItem) -> str:
     return f"{item.project_id}!{item.mr_iid}"
 
 
-def approve(store: Store, item: WorkItem, reply_text: str | None, wt: Path) -> WorkItem:
+_NO_DIFF_HASH = hashlib.sha256(b"").hexdigest()
+
+
+def approve(store: Store, item: WorkItem, reply_text: str | None, wt: Path, reply_only: bool = False) -> WorkItem:
     """Record what the human approved: the final reply and the item's own validated commit.
 
-    `reply_text` None keeps the draft. The diff hash covers base_sha..approved_sha, commit to commit."""
+    `reply_text` None keeps the draft. The diff hash covers base_sha..approved_sha, commit to commit.
+    Reply-only items (a non code_change plan, or `reply_only=True` when the user chose to just reply) approve no
+    commit: approved_sha None and the empty-diff hash; delivery then only replies and resolves."""
     draft = finalize_reply(item.plan.draft_reply if item.plan else "")
     final = draft if reply_text is None else finalize_reply(reply_text)
-    if not final.removesuffix(SIGNATURE).strip() and (item.plan is None or item.plan.kind != "code_change"):
-        raise ValueError("cannot approve an empty reply for a non code_change item")
-    if not item.commit_sha or not _is_ancestor(wt, item.commit_sha, "HEAD"):
-        raise ValueError("item has no validated commit in the worktree history")
-    item.approved_sha = item.commit_sha  # the item's own commit, never HEAD (it may carry another item's commits)
-    item.diff_hash = sha256(wtm.diff_range(wt, item.base_sha, item.approved_sha))
+    reply_only = reply_only or (item.plan is not None and item.plan.kind != "code_change")
+    if not final.removesuffix(SIGNATURE).strip() and (reply_only or item.plan is None):
+        raise ValueError("cannot approve an empty reply for a reply-only item")
+    if reply_only:
+        item.approved_sha, item.diff_hash = None, _NO_DIFF_HASH
+    else:
+        if not item.commit_sha or not _is_ancestor(wt, item.commit_sha, "HEAD"):
+            raise ValueError("item has no validated commit in the worktree history")
+        item.approved_sha = item.commit_sha  # the item's own commit, never HEAD (it may carry another item's)
+        item.diff_hash = sha256(wtm.diff_range(wt, item.base_sha, item.approved_sha))
     item.reply_text = final
     item.reply_hash = sha256(final)
     store.transition(item, State.APPROVED, "approved")
@@ -94,7 +103,7 @@ def _scan_commits(wt: Path, base: str, sha: str, secrets: list[str]) -> list[str
     return problems
 
 
-def _redact(msg: str, secrets: list[str]) -> str:
+def redact(msg: str, secrets: list[str]) -> str:
     for secret in secrets:
         forms = secret_forms(secret).values() if len(secret) >= MIN_SECRET_LEN else [secret]
         for form in forms:
@@ -156,6 +165,8 @@ def deliver_step(gl: GitLabClient, store: Store, item: WorkItem, cfg: Config, wt
                 store.audit("error", {"item": item.id, "state": item.state.value,
                                       "error": "GitLab token missing — run mr-agent setup"})
                 return item
+            if item.approved_sha is None:
+                return _reply_only_step(gl, store, item, cfg, secrets)
             return _push_step(gl, store, item, cfg, wt, secrets)
         if item.state == State.DELIVERED:
             return store.transition(item, State.AWAITING_CI, "awaiting_ci")
@@ -163,7 +174,7 @@ def deliver_step(gl: GitLabClient, store: Store, item: WorkItem, cfg: Config, wt
     except (AuthError, InvalidTransition):
         raise
     except Exception as e:  # GitLab/git failure: keep the state, retry on the next loop
-        msg = _redact(str(getattr(e, "stderr", None) or e), secrets)
+        msg = redact(str(getattr(e, "stderr", None) or e), secrets)
         store.audit("error", {"item": item.id, "state": item.state.value, "error": msg[:500]})
         return item
 
@@ -233,12 +244,35 @@ def _ci_step(gl, store, item, cfg, now, secrets) -> WorkItem:
     if mr.state != "opened":
         return store.transition(item, State.SKIPPED, f"mr_{mr.state}")
     trust.mark(store, item.id, "ci_green_first_try", True)
+    if (stopped := _reply_and_resolve(gl, store, item, cfg, secrets)) is not None:
+        return stopped
+    return store.transition(item, State.DONE, "delivered")
+
+
+def _reply_only_step(gl, store, item, cfg, secrets) -> WorkItem:
+    """APPROVED reply-only item: same guards as a code item, minus push and CI. APPROVED -> DELIVERED -> DONE."""
+    if item.diff_hash != _NO_DIFF_HASH:  # a code approval that lost its sha must never go out as a bare reply
+        return store.transition(item, State.AWAITING_APPROVAL, "approval_mismatch")
+    if _pause_if_over(store, cfg, "usd_per_day"):
+        return item
+    mr = gl.get_mr(item.project_id, item.mr_iid)
+    if mr.state != "opened":
+        return store.transition(item, State.SKIPPED, f"mr_{mr.state}")
+    if reasons := _mr_guard(gl, cfg, item, mr, gl.current_user().id):
+        return _escalate(store, item, reasons)
+    if (stopped := _reply_and_resolve(gl, store, item, cfg, secrets)) is not None:
+        return stopped
+    store.transition(item, State.DELIVERED, "replied")
+    return store.transition(item, State.DONE, "delivered")
+
+
+def _reply_and_resolve(gl, store, item, cfg, secrets) -> WorkItem | None:
+    """Post the approved reply (once) and resolve the thread. Returns the item if it stopped early, else None."""
     problems = _reply_problems(item, secrets)
     if sha256(item.reply_text or "") != item.reply_hash:
         problems.append("reply changed after approval")
     if problems:
         return _escalate(store, item, problems)
-
     me = gl.current_user()
     discussion = next((d for d in gl.list_discussions(item.project_id, item.mr_iid) if d.id == item.discussion_id), None)
     if discussion is None:
@@ -251,4 +285,4 @@ def _ci_step(gl, store, item, cfg, now, secrets) -> WorkItem:
         note_id = gl.reply(item.project_id, item.mr_iid, item.discussion_id, item.reply_text)
         store.audit("reply", {"item": item.id, "discussion": item.discussion_id, "note": note_id})
     gl.resolve(item.project_id, item.mr_iid, item.discussion_id)
-    return store.transition(item, State.DONE, "delivered")
+    return None

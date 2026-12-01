@@ -547,3 +547,72 @@ def test_error_redacts_short_secret_literal(env, monkeypatch):
     monkeypatch.setattr(delivery.subprocess, "run", boom)
     env.step(token=lambda: "abc12")
     assert "abc12" not in str(env.kinds("error")[0])
+
+
+# --- reply-only items (question, or the user chose to just reply): no commit, no push, no CI ---
+
+def make_question(env):
+    git(env.wt, "reset", "-q", "--hard", env.base)
+    env.item.plan.kind, env.item.plan.category = "question", Category.answer_question
+    env.item.commit_sha = None
+    env.store.save(env.item)
+
+
+def test_reply_only_approve_binds_no_commit(env):
+    make_question(env)
+    item = env.approve()
+    assert item.state == State.APPROVED and item.approved_sha is None
+    assert item.diff_hash == delivery.sha256("") and item.reply_text == DRAFT + SIGNATURE
+
+
+def test_reply_only_delivers_reply_and_resolve_without_push(env):
+    make_question(env)
+    env.approve()
+    assert env.step().state == State.DONE
+    assert [c[0] for c in env.gl.calls] == ["reply", "resolve"]
+    assert env.kinds("push") == [] and git(env.remote, "rev-parse", "refs/heads/feature/x") == env.base
+    assert [e["to"] for e in env.kinds("transition") if e["item"] == env.item.id][-2:] == ["DELIVERED", "DONE"]
+
+
+def test_reply_only_by_user_choice_for_code_change(env):
+    env.item.commit_sha = None
+    item = delivery.approve(env.store, env.item, "Will not change this, see the design doc.", env.wt,
+                            reply_only=True)
+    assert item.approved_sha is None
+    assert env.step().state == State.DONE and env.kinds("push") == []
+
+
+def test_reply_only_empty_reply_raises(env):
+    with pytest.raises(ValueError):
+        delivery.approve(env.store, env.item, "  ", env.wt, reply_only=True)
+
+
+def test_reply_only_respects_pause_and_reply_limit(env):
+    make_question(env)
+    env.approve()
+    env.store.set_flag("paused", "manual")
+    assert env.step().state == State.APPROVED
+    env.store.conn.execute("DELETE FROM flags")
+    for _ in range(30):
+        env.store.audit("reply", {"item": 0})
+    assert env.step().state == State.APPROVED
+    assert env.store.get_flag("paused") == "limit:reply_per_day" and env.gl.calls == []
+
+
+def test_reply_only_reply_violation_escalates(env):
+    make_question(env)
+    env.approve("ping @someone")
+    assert env.step().state == State.ESCALATED and env.gl.calls == []
+
+
+def test_reply_only_secret_in_reply_escalates(env):
+    make_question(env)
+    env.approve(f"use {TOKEN}")
+    assert env.step().state == State.ESCALATED and env.gl.calls == []
+
+
+def test_approved_without_sha_but_with_diff_requires_reapproval(env):
+    env.approve()
+    env.item.approved_sha = None  # a code approval must never be delivered as reply-only
+    env.store.save(env.item)
+    assert env.step().state == State.AWAITING_APPROVAL and env.gl.calls == []
