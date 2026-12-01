@@ -214,13 +214,13 @@ Prerequisites: Xcode, `maestro` 2.11 or newer on `PATH` (the agent drives the si
 `build_cmd` that builds your app for the simulator.
 
 ```toml
-[projects.129.ui_verify]
+[projects.12345.ui_verify]                    # one block per project; a project without it is never verified
 enabled = true
 platform = "ios"
-app_id = "vn.vtvprime.SeeNow"               # bundle id
+app_id = "com.example.MyApp"                # bundle id of the app
 device = "iPhone 17 Pro"                    # simulator device type
-build_cmd = '''xcodebuild -scheme SeeNow -destination "generic/platform=iOS Simulator" -derivedDataPath "$MR_AGENT_BUILD_DIR" build && rm -rf out && mkdir out && cp -R "$MR_AGENT_BUILD_DIR/Build/Products/Debug-iphonesimulator/SeeNow.app" out/'''
-app_path = "out/SeeNow.app"                 # must end up INSIDE the build copy: copy it there, as above
+build_cmd = '''xcodebuild -scheme MyApp -destination "generic/platform=iOS Simulator" -derivedDataPath "$MR_AGENT_BUILD_DIR" build && rm -rf out && mkdir out && cp -R "$MR_AGENT_BUILD_DIR/Build/Products/Debug-iphonesimulator/MyApp.app" out/'''
+app_path = "out/MyApp.app"                  # must end up INSIDE the build copy: copy it there, as above
 # auto = false          # true: the scheduler starts it by itself (at most one run per MR per 30 minutes)
 # build_timeout_s = 3600, timeout_s = 900, max_usd = 1.0, max_steps = 40
 ```
