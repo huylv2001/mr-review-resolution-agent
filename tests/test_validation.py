@@ -57,3 +57,20 @@ def test_report_collects_violations(repos, home):
     bad = v.build_report(wt, base, plan(), {"reviewer_verdict": "bogus"}, (True, True, False, False),
                          Config(gitlab_url="x"))
     assert bad.reviewer_verdict == "unsure" and bad.reviewer_notes == ""
+
+
+def test_timeout_kills_process_group(tmp_path):
+    import time
+    p = ProjectConfig(local_path=str(tmp_path), test_cmd="sh -c 'sleep 30 & wait'")
+    t = time.monotonic()
+    assert v.run_checks(tmp_path, p, 1) == (True, False, False, False)
+    assert time.monotonic() - t < 8
+
+
+def test_non_dict_reviewer_is_unsure(repos, home):
+    from mr_agent import worktree as wtm
+    remote, clone = repos
+    wt = wtm.ensure_worktree(ProjectConfig(local_path=str(clone)), mr(), home)
+    base = git(wt, "rev-parse", "HEAD")
+    r = v.build_report(wt, base, plan(), "resolves", (True, True, False, False), Config(gitlab_url="x"))
+    assert r.reviewer_verdict == "unsure" and r.reviewer_notes == ""

@@ -1,4 +1,6 @@
 """Independent validation: Python re-runs the checks and inspects the diff itself (spec §5.13)."""
+import os
+import signal
 import subprocess
 from pathlib import Path
 
@@ -14,12 +16,18 @@ _VERDICTS = ("resolves", "does_not_resolve", "unsure")
 def _run(wt: Path, cmd: str | None, timeout_s: int) -> bool:
     if cmd is None:
         return True
+    proc = subprocess.Popen(cmd, shell=True, cwd=wt, env=agent_env(), stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, start_new_session=True)
     try:
-        r = subprocess.run(cmd, shell=True, cwd=wt, env=agent_env(), capture_output=True, text=True,
-                           timeout=timeout_s)
+        proc.communicate(timeout=timeout_s)
     except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.communicate()
         return False
-    return r.returncode == 0
+    return proc.returncode == 0
 
 
 def run_checks(wt: Path, project: ProjectConfig, timeout_s: int) -> tuple[bool, bool, bool, bool]:
@@ -37,6 +45,8 @@ def run_checks(wt: Path, project: ProjectConfig, timeout_s: int) -> tuple[bool, 
 def build_report(wt: Path, base_sha: str, plan: Plan, reviewer: dict,
                  checks: tuple[bool, bool, bool, bool], cfg: Config) -> ValidationReport:
     diff, files, lines = diff_since(wt, base_sha)
+    if not isinstance(reviewer, dict):
+        reviewer = {}
     verdict = reviewer.get("reviewer_verdict")
     if verdict not in _VERDICTS:
         verdict = "unsure"

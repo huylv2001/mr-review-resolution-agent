@@ -20,18 +20,40 @@ def _path(mr: MergeRequest, home: Path) -> Path:
     return home / "worktrees" / f"{mr.project_id}-{mr.iid}"
 
 
-def ensure_worktree(project: ProjectConfig, mr: MergeRequest, home: Path) -> Path:
-    """Fetch the source branch and return the MR's worktree, creating it if needed.
+class WorktreeDiverged(Exception):
+    """The MR's branch has local work that conflicts with origin; a human must resolve it."""
 
-    An existing worktree is kept as is, so the agent's earlier commits survive.
+
+def _is_ancestor(cwd: Path | str, a: str, b: str) -> bool:
+    return _git(cwd, "merge-base", "--is-ancestor", a, b, check=False).returncode == 0
+
+
+def ensure_worktree(project: ProjectConfig, mr: MergeRequest, home: Path) -> Path:
+    """Fetch the source branch and return a clean worktree for the MR, creating or syncing it.
+
+    Unpushed agent commits are kept; uncommitted leftovers from a crashed run are discarded;
+    a branch that diverged from origin raises WorktreeDiverged.
     """
-    _git(project.local_path, "fetch", "origin", mr.source_branch)
+    clone, branch, remote = project.local_path, _branch(mr), f"origin/{mr.source_branch}"
     wt = _path(mr, home)
     if wt.exists():
+        _git(wt, "rebase", "--abort", check=False)
+        if _git(wt, "status", "--porcelain").stdout.strip():
+            _git(wt, "reset", "--hard", "HEAD")
+            _git(wt, "clean", "-fd")
+        _git(wt, "fetch", "origin", mr.source_branch)
+        if _is_ancestor(wt, "HEAD", remote):
+            _git(wt, "merge", "--ff-only", remote)
+        elif not _is_ancestor(wt, remote, "HEAD"):
+            raise WorktreeDiverged(f"{branch} diverged from {remote}")
         return wt
+    _git(clone, "worktree", "prune")
+    _git(clone, "fetch", "origin", mr.source_branch)
+    if _git(clone, "rev-parse", "--verify", "-q", f"refs/heads/{branch}", check=False).returncode == 0:
+        if _git(clone, "rev-list", "--count", f"{remote}..{branch}").stdout.strip() != "0":
+            raise WorktreeDiverged(f"{branch} has unpushed commits and its worktree is missing")
     wt.parent.mkdir(parents=True, exist_ok=True)
-    _git(project.local_path, "worktree", "add", "--track", "-B", _branch(mr), str(wt),
-         f"origin/{mr.source_branch}")
+    _git(clone, *_NO_HOOKS, "worktree", "add", "--track", "-B", branch, str(wt), remote)
     return wt
 
 
@@ -44,13 +66,20 @@ def remove_worktree(project: ProjectConfig, mr: MergeRequest, home: Path) -> Non
 
 
 def diff_since(wt: Path, base_sha: str) -> tuple[str, list[str], int]:
-    """Diff of the worktree (committed, staged, unstaged and untracked) against base_sha."""
+    """Diff of the worktree (committed, staged, unstaged and untracked) against base_sha.
+
+    Renames are reported as delete + add so both paths are checked. Binary and mode-only
+    changes count as one line each.
+    """
     _git(wt, "add", "-A", "-N")
-    diff = _git(wt, "-c", "core.quotepath=off", "diff", base_sha).stdout
-    names = _git(wt, "-c", "core.quotepath=off", "diff", "--name-only", "-z", base_sha).stdout
-    files = [f for f in names.split("\0") if f]
-    lines = sum(1 for l in diff.splitlines()
-                if (l.startswith("+") and not l.startswith("+++")) or (l.startswith("-") and not l.startswith("---")))
+    opts = ["-c", "core.quotepath=off", "diff", "--no-renames", "--no-ext-diff", "--no-textconv"]
+    diff = _git(wt, *opts, "--binary", base_sha).stdout
+    numstat = _git(wt, *opts, "--numstat", "-z", base_sha).stdout
+    files, lines = [], 0
+    for entry in filter(None, numstat.split("\0")):
+        added, deleted, path = entry.split("\t", 2)
+        files.append(path)
+        lines += max(1, int(added) + int(deleted)) if added != "-" else 1
     return diff, files, lines
 
 

@@ -92,3 +92,83 @@ def test_remove_worktree(repos, home):
     wtm.remove_worktree(project, mr(), home)
     assert not wt.exists()
     assert "mr-agent/1-7" not in git(clone, "branch", "--list")
+
+
+def test_diff_since_rename_shows_both_paths(repos, home):
+    from mr_agent.guards.diff_checks import test_weakening
+    _, _, _, wt = setup(repos, home)
+    base = git(wt, "rev-parse", "HEAD")
+    (wt / "src").mkdir()
+    git(wt, "mv", "tests/test_calc.py", "src/calc2.py")
+    diff, files, _ = wtm.diff_since(wt, base)
+    assert {"tests/test_calc.py", "src/calc2.py"} <= set(files)
+    assert any("test file deleted" in v for v in test_weakening(diff))
+
+
+def test_diff_since_line_counts(repos, home):
+    _, _, _, wt = setup(repos, home)
+    (wt / "dash.txt").write_text("--a\nkeep\n")
+    (wt / "bin.dat").write_bytes(b"\x00\x01\x02\xff")
+    base = _commit_file(wt, "plus.txt", "x\n")
+    # removed line starting with "--", added line starting with "++"
+    (wt / "dash.txt").write_text("keep\n++b\n")
+    diff, files, lines = wtm.diff_since(wt, base)
+    assert files == ["dash.txt"] and lines == 2 and "-" + "--a" in diff
+    # binary add counts as >=1 and is visible in the diff
+    (wt / "bin2.dat").write_bytes(b"\x00\x01\x02\xfe")
+    diff, files, lines = wtm.diff_since(wt, base)
+    assert "bin2.dat" in files and lines == 3 and "bin2.dat" in diff
+    # mode-only change
+    (wt / "calc.py").chmod(0o755)
+    _, files, lines = wtm.diff_since(wt, base)
+    assert "calc.py" in files and lines == 4
+
+
+def test_ensure_fast_forwards_when_remote_advances(repos, home):
+    _, clone, project, wt = setup(repos, home)
+    git(clone, "commit", "--allow-empty", "-m", "more")
+    git(clone, "push", "origin", "feature/x")
+    again = wtm.ensure_worktree(project, mr(), home)
+    assert git(again, "rev-parse", "HEAD") == git(clone, "rev-parse", "HEAD")
+
+
+def test_ensure_diverged_raises(repos, home):
+    _, clone, project, wt = setup(repos, home)
+    _commit_file(wt, "a.txt", "a\n")
+    git(clone, "commit", "--allow-empty", "-m", "other")
+    git(clone, "push", "origin", "feature/x")
+    import pytest
+    with pytest.raises(wtm.WorktreeDiverged):
+        wtm.ensure_worktree(project, mr(), home)
+
+
+def test_ensure_cleans_dirty_tree(repos, home):
+    _, _, project, wt = setup(repos, home)
+    (wt / "calc.py").write_text("junk\n")
+    (wt / "junk.txt").write_text("junk\n")
+    wtm.ensure_worktree(project, mr(), home)
+    assert git(wt, "status", "--porcelain") == ""
+
+
+def test_ensure_keeps_unpushed_commit(repos, home):
+    _, _, project, wt = setup(repos, home)
+    sha = _commit_file(wt, "a.txt", "a\n")
+    wtm.ensure_worktree(project, mr(), home)
+    assert git(wt, "rev-parse", "HEAD") == sha
+
+
+def test_ensure_missing_dir_with_unpushed_branch_raises(repos, home):
+    import shutil
+    import pytest
+    _, _, project, wt = setup(repos, home)
+    _commit_file(wt, "a.txt", "a\n")
+    shutil.rmtree(wt)
+    with pytest.raises(wtm.WorktreeDiverged):
+        wtm.ensure_worktree(project, mr(), home)
+
+
+def test_ensure_missing_dir_recreates_when_nothing_to_lose(repos, home):
+    import shutil
+    _, _, project, wt = setup(repos, home)
+    shutil.rmtree(wt)
+    assert wtm.ensure_worktree(project, mr(), home) == wt and (wt / "calc.py").exists()
