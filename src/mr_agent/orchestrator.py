@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from mr_agent import config, credentials, delivery, policy, stack, trust, worktree as wtm
-from mr_agent.agents.poteto import implement
+from mr_agent.agents.poteto import SandboxUnavailable, implement
 from mr_agent.agents.resolution import render_comment, resolve_comment
 from mr_agent.agents.runner import AgentRunner
 from mr_agent.config import Config, PolicyConfig, ProjectConfig
@@ -75,6 +75,8 @@ async def process_mr(ctx: Context, mr: MergeRequest) -> None:
 
     discussions = {d.id: d for d in ctx.gl.list_discussions(mr.project_id, mr.iid)}
     for item in active:
+        if store.get_flag("paused"):  # `mr-agent pause` is lock-free: honour it between items
+            return
         item = store.get(item.id)
         if item.state in WORK_STATES:
             try:
@@ -82,6 +84,8 @@ async def process_mr(ctx: Context, mr: MergeRequest) -> None:
             except _Paused:
                 return
     for item in _delivery_items(ctx, mr, DELIVERY_STATES):
+        if store.get_flag("paused"):
+            return
         _deliver(ctx, mr, wt, item)
     _check_reverts(ctx, mr, wt, reverts)
 
@@ -132,10 +136,13 @@ async def _agent_call(ctx, call: Callable[[float], Awaitable[tuple]]):
     """Run one agent call with today's remaining budget and record its cost.
 
     If the call raises or is cancelled (thread timeout) its real cost is unknown: charge the whole budget it was
-    allowed (max_budget_usd), so the daily limit can never be overrun by failed calls."""
+    allowed (max_budget_usd), so the daily limit can never be overrun by failed calls. SandboxUnavailable is raised
+    before any model call, so it costs nothing (`run` checks it at startup anyway)."""
     budget = _budget(ctx)
     try:
         out, cost = await call(budget)
+    except SandboxUnavailable as e:
+        raise _AgentError() from e
     except BaseException as e:
         ctx.store.add_cost(budget)
         if isinstance(e, Exception):
@@ -282,14 +289,15 @@ def _policy_cfg(cfg: Config, project: ProjectConfig) -> PolicyConfig:
 
 
 def _budget(ctx) -> float:
-    """Remaining USD for today's agent calls; pauses (and raises _Paused) once the daily limit is used up."""
+    """Budget of the next agent call: today's remaining USD capped at limits.usd_per_call. Pauses (and raises
+    _Paused) once the daily limit is used up."""
     remaining = ctx.cfg.limits.usd_per_day - ctx.store.cost_today()
     if remaining <= 0:
         ctx.store.set_flag("paused", "limit:usd_per_day")
         ctx.store.audit("paused", {"reason": "limit:usd_per_day"})
         ctx.notify("mr-agent paused: daily AI budget used up (mr-agent resume to continue)")
         raise _Paused
-    return remaining
+    return min(remaining, ctx.cfg.limits.usd_per_call)
 
 
 def _code_context(wt: Path, d: Discussion) -> str:

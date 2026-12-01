@@ -48,8 +48,8 @@ class SdkRunner:
             async for message in messages:
                 if isinstance(message, ResultMessage):
                     result = message
-        if result is None:
-            return None, 0.0
+        if result is None:  # cost unknown: charge the whole budget the call was allowed
+            return None, float(getattr(options, "max_budget_usd", None) or 0.0)
         cost = result.total_cost_usd or 0.0
         out: Any = result.structured_output
         if result.subtype == "success" and not result.is_error and isinstance(out, dict):

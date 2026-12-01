@@ -470,9 +470,34 @@ def test_mutating_commands_wait_for_the_run_lock(home, monkeypatch):
     _, item = new_item(home)
     cmds = [("approve", str(item.id)), ("reply", str(item.id)), ("reject", str(item.id)),
             ("retry", str(item.id), "--guidance", "g"), ("skip", str(item.id)), ("implement", str(item.id)),
-            ("pause",), ("resume",), ("trust", "promote", "rename_typo")]
+            ("trust", "promote", "rename_typo")]
     with run_lock(home):
         for c in cmds:
             r = invoke(*c, input="y\n")
             assert r.exit_code == 1 and "mid-pass" in r.output, c
     assert invoke("queue").exit_code == 0  # read-only commands never need the lock
+
+
+def test_pause_and_resume_work_while_a_pass_holds_the_lock(home, monkeypatch):
+    from mr_agent.lock import run_lock
+    monkeypatch.setattr("mr_agent.cli_common.LOCK_TIMEOUT_S", 0.2)
+    store = Store(home / "state.db")
+    with run_lock(home):
+        assert invoke("pause").exit_code == 0
+        assert store.get_flag("paused") == "user"
+        assert invoke("resume").exit_code == 0
+        assert store.get_flag("paused") == ""
+
+
+def test_run_refuses_when_the_agent_sandbox_is_unsupported(home, monkeypatch):
+    from mr_agent.agents import poteto
+
+    def unsupported():
+        raise poteto.SandboxUnavailable("installed claude_agent_sdk lacks sandbox keys")
+
+    config.save(config.Config(gitlab_url="https://gl.example.com",
+                              projects={1: config.ProjectConfig(local_path=str(home))}))
+    monkeypatch.setattr(cli, "check_sandbox_support", unsupported)
+    monkeypatch.setattr(cli, "run_loop", lambda *a, **kw: pytest.fail("must not run"))
+    r = invoke("run", "--once")
+    assert r.exit_code == 1 and "sandbox" in r.output

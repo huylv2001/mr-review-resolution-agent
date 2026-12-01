@@ -487,7 +487,7 @@ def test_timeout_during_implement_charges_budget_and_resets_worktree(make_orch):
 def test_raising_resolve_charges_budget(make_orch):
     o = make_orch(runner=FakeRunner(fail=("resolve",)), limits=Limits(usd_per_day=50.0))
     o.run_once()
-    assert o.store.cost_today() == pytest.approx(50.0)
+    assert o.store.cost_today() == pytest.approx(5.0)  # the per-call cap, not the whole day
     assert o.item("d1").attempts == 1 and o.item("d1").state == State.TRIAGED
     err = o.audit("error")[-1]
     assert err["item"] == o.item("d1").id and "RuntimeError: resolve crashed" in err["error"]
@@ -505,7 +505,7 @@ def test_agent_error_retries_then_fails(make_orch):
     item = o.item("d1")
     assert item.state == State.FAILED and o.reasons(item.id)[-1] == "agent error: RuntimeError"
     assert o.runner.kinds().count("implement") == o.cfg.policy.max_retries + 1
-    assert charged[0] == pytest.approx(20.0) and all(c > 0 for c in charged)
+    assert charged[0] == pytest.approx(0.1 + 5.0) and all(c > 0 for c in charged)
     assert any("agent error" in n for n in o.notes)
 
 
@@ -573,3 +573,55 @@ def test_deliver_notifies_on_triaged_and_skipped(orch, monkeypatch, to):
                         lambda gl, store, it, *a, **kw: store.transition(it, to, "remote_moved"))
     orchestrator._deliver(orch.ctx, None, orch.wt, item)
     assert any(to.value in n for n in orch.notes)
+
+
+# --- I2 / I2b ---
+
+def test_budget_per_call_is_capped(make_orch):
+    o = make_orch(limits=Limits(usd_per_day=100.0, usd_per_call=3.0))
+    o.run_once()
+    assert [c[2].max_budget_usd for c in o.runner.calls] == [pytest.approx(3.0), pytest.approx(3.0)]
+
+
+def test_pause_during_a_pass_stops_the_next_item(make_orch):
+    data = fixture_data()
+    data["discussions"][1]["notes"][0]["author_id"] = 2
+    o = make_orch(data=data, runner=FakeRunner(edits=[write_none_fix, add_sub]))
+    real = o.runner.run
+
+    async def pausing_run(prompt, options):
+        out = await real(prompt, options)
+        if options.agents:  # the first implementation finishes, then the user pauses (another process)
+            o.store.set_flag("paused", "user")
+        return out
+
+    o.runner.run = pausing_run
+    o.run_once()
+    assert o.item("d1").state == State.AWAITING_APPROVAL
+    assert o.item("d2").state in (State.NEW, State.TRIAGED) and o.runner.kinds() == ["resolve", "implement"]
+
+
+def test_pause_before_delivery_stops_it(orch, monkeypatch):
+    set_level(orch.store, "null_check", 2)
+    real = orchestrator._run_item
+
+    async def run_then_pause(ctx, *a):
+        await real(ctx, *a)
+        ctx.store.set_flag("paused", "user")
+
+    monkeypatch.setattr(orchestrator, "_run_item", run_then_pause)
+    calls = []
+    monkeypatch.setattr(orchestrator.delivery, "deliver_step", lambda *a, **kw: calls.append(a) or a[2])
+    orch.run_once()
+    assert calls == [] and orch.item("d1").state == State.APPROVED
+
+
+def test_sandbox_unavailable_charges_nothing(orch, monkeypatch):
+    from mr_agent.agents import poteto
+
+    def unsupported():
+        raise poteto.SandboxUnavailable("no sandbox keys")
+
+    monkeypatch.setattr(poteto, "check_sandbox_support", unsupported)
+    orch.run_once()
+    assert orch.store.cost_today() == pytest.approx(0.1)  # the resolve call only

@@ -11,6 +11,7 @@ import click
 import typer
 
 from mr_agent import config, credentials, delivery, onboarding, stack, trust
+from mr_agent.agents.poteto import SandboxUnavailable, check_sandbox_support
 from mr_agent.agents.runner import SdkRunner
 from mr_agent.cli_common import LOCK_TIMEOUT_S, fail, get_item, known_secrets, locked, open_store, terminal_safe
 from mr_agent.cli_trust import audit, trust_app
@@ -46,6 +47,10 @@ def run(once: bool = typer.Option(False, "--once", help="Do a single pass and ex
         fake: Path | None = typer.Option(None, "--fake", help="Offline GitLab fixture (JSON)."),
         remote: Path | None = typer.Option(None, "--remote", help="Bare git repository used with --fake.")) -> None:
     """Poll GitLab and work on review threads. Runs `setup` first when there is no config."""
+    try:
+        check_sandbox_support()
+    except SandboxUnavailable as e:
+        fail(f"the agent sandbox is unavailable: {e}. Upgrade claude-agent-sdk.")
     if fake is not None:
         if remote is None:
             fail("--fake needs --remote PATH (a bare git repository)")
@@ -267,9 +272,8 @@ def implement(item_id: int = typer.Argument(..., metavar="ID")) -> None:
 
 
 @app.command()
-@locked
 def pause() -> None:
-    """Stop all agent work and delivery until `resume`."""
+    """Stop all agent work and delivery until `resume`. Works mid-pass: the agent stops before its next item."""
     store = open_store()
     store.set_flag("paused", "user")
     store.audit("pause", {})
@@ -277,7 +281,6 @@ def pause() -> None:
 
 
 @app.command()
-@locked
 def resume() -> None:
     """Clear the pause flag, including a pause set by a usage limit."""
     store = open_store()

@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import os
+import sys
 import tomllib
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 import tomli_w
@@ -38,6 +39,7 @@ class Limits:
     push_per_hour: int = 10
     reply_per_day: int = 30
     usd_per_day: float = 20.0
+    usd_per_call: float = 5.0  # max_budget_usd of one agent call (also what a failed call is charged)
 
 
 @dataclass
@@ -70,12 +72,22 @@ def save(cfg: Config) -> None:
     _path().write_text(tomli_w.dumps(d))
 
 
+def _known(cls, d: dict, where: str) -> dict:
+    """The keys of d that cls accepts; every other key is reported on stderr and ignored."""
+    names = {f.name for f in fields(cls)}
+    for k in d:
+        if k not in names:
+            print(f"mr-agent: ignoring unknown config key {where}{k}", file=sys.stderr)
+    return {k: v for k, v in d.items() if k in names}
+
+
 def load() -> Config | None:
     p = _path()
     if not p.exists():
         return None
-    d = tomllib.loads(p.read_text())
-    d["projects"] = {int(k): ProjectConfig(**v) for k, v in d.get("projects", {}).items()}
-    d["policy"] = PolicyConfig(**d.get("policy", {}))
-    d["limits"] = Limits(**d.get("limits", {}))
+    d = _known(Config, tomllib.loads(p.read_text()), "")
+    d["projects"] = {int(k): ProjectConfig(**_known(ProjectConfig, v, f"projects.{k}."))
+                     for k, v in d.get("projects", {}).items()}
+    d["policy"] = PolicyConfig(**_known(PolicyConfig, d.get("policy", {}), "policy."))
+    d["limits"] = Limits(**_known(Limits, d.get("limits", {}), "limits."))
     return Config(**d)

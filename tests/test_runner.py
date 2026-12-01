@@ -34,3 +34,15 @@ def test_cancelled_run_closes_query_and_child_before_returning(monkeypatch):
         return state["proc"].poll()
 
     assert asyncio.run(main()) is not None and state["closed"]
+
+
+def test_no_result_message_charges_the_whole_budget(monkeypatch):
+    from claude_agent_sdk import ClaudeAgentOptions
+
+    async def empty_query(prompt, options):
+        if False:
+            yield None
+
+    monkeypatch.setattr(runner_mod, "query", empty_query)
+    out, cost = asyncio.run(SdkRunner().run("p", ClaudeAgentOptions(max_budget_usd=2.5)))
+    assert out is None and cost == 2.5

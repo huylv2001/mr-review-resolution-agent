@@ -18,3 +18,20 @@ def test_default_home(monkeypatch, tmp_path):
     monkeypatch.delenv("MR_AGENT_HOME", raising=False)
     monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
     assert config.home() == tmp_path / ".config" / "mr-agent"
+
+
+def test_unknown_keys_warn_and_are_ignored(home, capsys):
+    (config.home() / "config.toml").write_text(
+        'gitlab_url = "https://gl.example.com"\nbogus = 1\n'
+        '[limits]\nusd_per_call = 2.0\nweird = true\n'
+        '[policy]\nmax_lines = 50\nnope = 1\n'
+        '[projects.3]\nlocal_path = "/x"\nextra = "y"\n')
+    cfg = config.load()
+    assert cfg.limits.usd_per_call == 2.0 and cfg.policy.max_lines == 50 and cfg.projects[3].local_path == "/x"
+    err = capsys.readouterr().err
+    for key in ("bogus", "limits.weird", "policy.nope", "projects.3.extra"):
+        assert key in err
+
+
+def test_usd_per_call_default():
+    assert Config(gitlab_url="x").limits.usd_per_call == 5.0
