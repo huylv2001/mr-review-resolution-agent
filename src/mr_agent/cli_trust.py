@@ -6,10 +6,9 @@ import time
 
 import typer
 
-from mr_agent import config, credentials, trust
-from mr_agent.cli_common import fail, open_store
+from mr_agent import trust
+from mr_agent.cli_common import fail, known_secrets, locked, open_store, terminal_safe
 from mr_agent.delivery import redact
-from mr_agent.guards.secret_scan import delivery_secrets
 from mr_agent.models import Category
 
 trust_app = typer.Typer(help="Show per-category trust levels, or promote one.", invoke_without_command=True)
@@ -31,6 +30,7 @@ def show_trust(ctx: typer.Context) -> None:
 
 
 @trust_app.command("promote")
+@locked
 def promote(category: str) -> None:
     """Raise a category by one level after you confirm. Only works when the evidence is sufficient."""
     try:
@@ -51,10 +51,8 @@ def promote(category: str) -> None:
 
 def audit(limit: int = typer.Option(50, "--limit", help="Number of newest entries to show.")) -> None:
     """Show the audit log, newest first, with known secrets redacted."""
-    cfg = config.load()
-    token = (credentials.get_token(cfg.gitlab_url) if cfg else None) or ""
-    secrets = delivery_secrets(token)
+    secrets = known_secrets()
     for e in reversed(open_store().audit_log()[-limit:] if limit > 0 else []):
         ts = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(e.pop("ts")))
         kind = e.pop("kind")
-        typer.echo(redact(f"{ts}  {kind:<22} {json.dumps(e, ensure_ascii=False)}", secrets))
+        typer.echo(redact(terminal_safe(f"{ts}  {kind:<22} {json.dumps(e, ensure_ascii=False)}"), secrets))

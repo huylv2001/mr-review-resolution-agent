@@ -143,12 +143,19 @@ Notes:
 - `approve` of a code item needs its worktree. If it is gone, run `mr-agent run --once` to recreate it.
 - If the reply text you saved in the editor equals the draft, the approval counts as "unchanged" trust
   evidence; any edit counts as changed.
-- `reject` and `skip` of an item whose commit sits under later commits rewrite the branch: if the
-  commit drops cleanly, later unpushed items of the same MR go back to `TRIAGED` (planned again on the
-  new base); on a rebase conflict they become `ESCALATED` with reason `rebase_conflict` and the commit
-  stays in the worktree for you to resolve.
-- `show` prints the reviewer's original comment (stored with the item, shown as untrusted text with ANSI
-  escapes and control characters stripped), the plan, checks, diff and draft reply.
+- `reject`, `skip` and `retry` of an item with an unpushed commit **reset the MR worktree to that item's
+  base commit**. This discards the item and every unpushed commit stacked above it; nothing is rebased, so
+  no unapproved commit can ride along with a later push. Later unpushed items of the same MR that had a
+  commit (or were mid-implementation, or escalated with a commit) go back to `TRIAGED` with reason
+  `stack_reset` and are planned again from scratch. Pushed items are never touched. `retry` refuses
+  items that are already pushed.
+- Mutating commands (`approve`, `reply`, `reject`, `retry`, `skip`, `implement`, `pause`, `resume`,
+  `trust promote`) take a lock (`<home>/run.lock`) that `mr-agent run` also holds during each pass. If a
+  pass is running, the command waits up to 30 s, then fails with "the agent is mid-pass, try again".
+  Read-only commands (`queue`, `show`, `trust`, `audit`) never wait.
+- `show` prints the reviewer's original comment (stored with the item, shown as untrusted text), the plan, checks, diff and draft reply.
+  All output of `show`, `queue` and `audit` has ANSI escapes and control characters stripped and known
+  secrets (the GitLab token, model credentials) redacted.
 
 ## Delivery
 

@@ -45,7 +45,7 @@ def test_first_run_triggers_setup(home, monkeypatch):
 
     ran = []
 
-    async def fake_loop(ctx, once):
+    async def fake_loop(ctx, once, **kw):
         ran.append((ctx.cfg.gitlab_url, once))
 
     monkeypatch.setattr(cli.onboarding, "run", fake_setup)
@@ -67,7 +67,7 @@ def test_run_without_token_points_to_setup(home, monkeypatch):
 def test_run_fake_builds_fake_gitlab_without_config(home, repos, monkeypatch):
     seen = []
 
-    async def fake_loop(ctx, once):
+    async def fake_loop(ctx, once, **kw):
         seen.append(ctx)
 
     monkeypatch.setattr(cli, "run_loop", fake_loop)
@@ -217,34 +217,72 @@ def test_reject_drops_commit_and_demotes(ready):
     assert any(e.get("note") == "wrong approach" for e in orch.audit("reject"))
 
 
-def test_reject_rebase_conflict_escalates_later_items(home, monkeypatch):
+def test_reject_resets_stack_and_retriages_later_items(home, monkeypatch):
     store, first = new_item(home, kind="code_change", commit_sha="c" * 40, discussion="a")
     _, later = new_item(home, kind="code_change", commit_sha="d" * 40, discussion="b")
+    _, pushed = new_item(home, state=State.AWAITING_CI, kind="code_change", discussion="p", commit_sha="f" * 40)
+    _, esc_commit = new_item(home, state=State.ESCALATED, kind="code_change", discussion="e1", commit_sha="1" * 40)
+    _, esc_plain = new_item(home, state=State.ESCALATED, kind="unclear", discussion="e2")
     _, done = new_item(home, state=State.DONE, discussion="c", commit_sha="e" * 40)
+    later.approved_sha, later.base_sha = "d" * 40, "c" * 40
+    store.save(later)
     (home / "worktrees" / "1-7").mkdir(parents=True)
+    resets = []
     monkeypatch.setattr(cli.wtm, "is_ancestor", lambda wt, a, b: True)
-    monkeypatch.setattr(cli.wtm, "drop_commit", lambda wt, sha: False)
+    monkeypatch.setattr(cli.wtm, "reset_to", lambda wt, sha: resets.append(sha))
+    monkeypatch.setattr(cli.wtm, "drop_commit", lambda *a: pytest.fail("drop_commit must not be used"))
     r = invoke("reject", str(first.id))
     assert r.exit_code == 0, r.output
+    assert resets == ["b" * 40]  # first.base_sha
     assert store.get(first.id).state == State.REJECTED
-    assert store.get(later.id).state == State.ESCALATED
-    log = [e for e in store.audit_log() if e["kind"] == "transition" and e["item"] == later.id]
-    assert log[-1]["reason"] == "rebase_conflict"
-    assert store.get(done.id).state == State.DONE
+    for i in (later, esc_commit):
+        got = store.get(i.id)
+        assert (got.state, got.commit_sha, got.approved_sha, got.base_sha) == (State.TRIAGED, None, None, "")
+    assert [e["reason"] for e in store.audit_log() if e["kind"] == "transition" and e["item"] == later.id][-1] \
+        == "stack_reset"
+    for i, st in ((pushed, State.AWAITING_CI), (esc_plain, State.ESCALATED), (done, State.DONE)):
+        assert store.get(i.id).state == st
+    assert store.get(pushed.id).commit_sha == "f" * 40
 
 
-def test_reject_success_retriages_later_stacked_items(home, monkeypatch):
-    store, first = new_item(home, kind="code_change", commit_sha="c" * 40, discussion="a")
-    _, later = new_item(home, kind="code_change", commit_sha="d" * 40, discussion="b")
-    (home / "worktrees" / "1-7").mkdir(parents=True)
-    monkeypatch.setattr(cli.wtm, "is_ancestor", lambda wt, a, b: True)
-    monkeypatch.setattr(cli.wtm, "drop_commit", lambda wt, sha: True)
-    assert invoke("reject", str(first.id)).exit_code == 0
-    later = store.get(later.id)
-    assert later.state == State.TRIAGED and later.commit_sha is None and later.approved_sha is None
+@pytest.fixture
+def stacked(make_orch):
+    """Two trusted threads on one MR; both implemented, A's commit under B's."""
+    from conftest import FakeRunner, fixture_data
+    data = fixture_data()
+    data["discussions"][1]["notes"][0]["author_id"] = 2
+    appended = lambda wt: (wt / "calc.py").write_text((wt / "calc.py").read_text() + "\n# second\n")
+    from conftest import write_none_fix
+    o = make_orch(data=data, runner=FakeRunner(edits=[write_none_fix, appended]))
+    o.run_once()
+    return o, o.item("d1"), o.item("d2")
 
 
-def test_reject_requires_awaiting_approval(home):
+def test_reject_first_of_stack_leaves_no_old_commits_reachable(stacked):
+    o, a, b = stacked
+    assert (a.state, b.state) == (State.AWAITING_APPROVAL, State.AWAITING_APPROVAL) and b.base_sha == a.commit_sha
+    r = invoke("reject", str(a.id))
+    assert r.exit_code == 0, r.output
+    assert o.wt_head() == a.base_sha
+    b2 = o.store.get(b.id)
+    assert b2.state == State.TRIAGED and b2.commit_sha is None and b2.base_sha == ""
+    # B is planned again: a new commit lands on the clean base; the old commits must be unreachable
+    (o.wt / "new.txt").write_text("x")
+    subprocess.run(["git", "-C", str(o.wt), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(o.wt), "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "new"],
+                   check=True)
+    for old in (a.commit_sha, b.commit_sha):
+        r = subprocess.run(["git", "-C", str(o.wt), "merge-base", "--is-ancestor", old, "HEAD"])
+        assert r.returncode == 1
+
+
+def test_skip_and_retry_reset_the_stack_too(stacked):
+    o, a, b = stacked
+    assert invoke("retry", str(a.id), "--guidance", "again").exit_code == 0
+    assert o.wt_head() == a.base_sha and o.store.get(b.id).state == State.TRIAGED
+
+
+def test_reject_refuses_escalated_item(home):
     _, item = new_item(home, state=State.ESCALATED)
     assert invoke("reject", str(item.id)).exit_code == 1
 
@@ -350,3 +388,61 @@ def test_audit_newest_first_limit_and_redaction(home, monkeypatch):
     out = invoke("audit", "--limit", "2").output
     assert "SECRETSECRET" not in out and "[redacted]" in out
     assert "first" not in out and out.index("third") < out.index("[redacted]")
+
+
+def test_retry_refuses_pushed_items(home):
+    store, item = new_item(home, state=State.AWAITING_CI, kind="code_change", commit_sha="c" * 40)
+    r = invoke("retry", str(item.id), "--guidance", "x")
+    assert r.exit_code == 1 and store.get(item.id).state == State.AWAITING_CI
+
+
+def test_retry_on_triaged_item_still_audits(home):
+    store, item = new_item(home, state=State.TRIAGED)
+    assert invoke("retry", str(item.id), "--guidance", "hint").exit_code == 0
+    assert any(e["kind"] == "retry" and e["item"] == item.id for e in store.audit_log())
+    assert store.get(item.id).guidance == "hint"
+
+
+def test_approve_refuses_empty_edited_reply(ready, monkeypatch):
+    orch, item = ready
+    monkeypatch.setattr(click, "edit", lambda text=None, **kw: "  \n")
+    r = invoke("approve", str(item.id), "--edit-reply")
+    assert r.exit_code == 1 and orch.store.get(item.id).state == State.AWAITING_APPROVAL
+
+
+def test_show_redacts_token_and_strips_escapes(home, monkeypatch):
+    from mr_agent.models import ValidationReport
+    token = "glpat-SECRETSECRET1234567890"
+    config.save(config.Config(gitlab_url="https://gl.example.com"))
+    monkeypatch.setattr(cli.credentials, "get_token", lambda url: token)
+    monkeypatch.setattr("mr_agent.cli_common.credentials.get_token", lambda url: token)
+    store, item = new_item(home, kind="code_change")
+    item.plan.summary = f"use {token} here"
+    item.report = ValidationReport(True, True, False, False, "resolves", "ok", f"+key={token}\n+\x1b[2Jevil",
+                                   1, ["a.py"], [])
+    store.save(item)
+    out = invoke("show", str(item.id)).output
+    assert "SECRETSECRET" not in out and out.count("[redacted]") >= 2
+    assert "\x1b" not in out and "evil" in out
+
+
+def test_queue_and_audit_strip_escapes(home):
+    store, item = new_item(home, state=State.ESCALATED)
+    store.audit(
+        "transition", {"item": item.id, "from": "A", "to": "ESCALATED", "reason": "bad\x1b[2Jreason"})
+    store.audit("note", {"msg": "a\x1b[31mred"})
+    assert "\x1b" not in invoke("queue").output and "\x1b" not in invoke("audit").output
+
+
+def test_mutating_commands_wait_for_the_run_lock(home, monkeypatch):
+    from mr_agent.lock import run_lock
+    monkeypatch.setattr("mr_agent.cli_common.LOCK_TIMEOUT_S", 0.2)
+    _, item = new_item(home)
+    cmds = [("approve", str(item.id)), ("reply", str(item.id)), ("reject", str(item.id)),
+            ("retry", str(item.id), "--guidance", "g"), ("skip", str(item.id)), ("implement", str(item.id)),
+            ("pause",), ("resume",), ("trust", "promote", "rename_typo")]
+    with run_lock(home):
+        for c in cmds:
+            r = invoke(*c, input="y\n")
+            assert r.exit_code == 1 and "mid-pass" in r.output, c
+    assert invoke("queue").exit_code == 0  # read-only commands never need the lock

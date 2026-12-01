@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 
 from mr_agent import trust
 from mr_agent.collector import collect
 from mr_agent.delivery import redact
 from mr_agent.gitlab.base import AuthError
+from mr_agent.lock import LockTimeout
 from mr_agent.models import WorkItem
 from mr_agent.orchestrator import Context, process_mr
 
@@ -50,13 +53,17 @@ async def run_pass(ctx: Context) -> None:
                                       "error": redact(f"{type(e).__name__}: {e}", secrets)[:500]})
 
 
-async def run_loop(ctx: Context, once: bool) -> None:
+async def run_loop(ctx: Context, once: bool,
+                   lock: Callable[[], AbstractContextManager] | None = None) -> None:
     """Run passes every poll_seconds. An auth failure ends the pass and is reported once per outage."""
     auth_reported = False
     while True:
         try:
-            await run_pass(ctx)
+            with (lock or nullcontext)():  # a CLI command holding the lock delays the pass; it is retried later
+                await run_pass(ctx)
             auth_reported = False
+        except LockTimeout:
+            pass
         except AuthError:
             if not auth_reported:
                 print(AUTH_MESSAGE, file=sys.stderr)
