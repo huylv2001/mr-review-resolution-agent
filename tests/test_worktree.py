@@ -196,3 +196,11 @@ def test_worktree_fingerprint_covers_untracked_content_and_leaves_index(repos, h
     (wt / "new.py").write_text("two\n")
     assert wtm.worktree_fingerprint(wt) != a
     assert git(wt, "status", "--porcelain=v1") == before_status == "?? new.py"
+
+
+def test_worktree_fingerprint_fails_closed_on_nested_repo(repos, home):
+    _, _, _, wt = setup(repos, home)
+    subprocess.run(["git", "init", "-q", "sub"], cwd=wt, check=True)
+    (wt / "sub" / "f.txt").write_text("x\n")
+    a, b = wtm.worktree_fingerprint(wt), wtm.worktree_fingerprint(wt)
+    assert a.startswith("unfingerprintable:") and b.startswith("unfingerprintable:") and a != b

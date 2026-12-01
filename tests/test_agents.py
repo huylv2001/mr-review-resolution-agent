@@ -258,19 +258,23 @@ def test_sdk_runner_returns_cost_on_error(monkeypatch):
 
 
 class DispatchingRunner(FakeRunner):
-    """Invokes the wrapped can_use_tool like the CLI would, dispatching the tester (optionally) and editing."""
+    """Invokes the registered PreToolUse hook callbacks like the CLI would, once per tester dispatch."""
 
-    def __init__(self, dispatch=True, agent_tool="Task"):
+    def __init__(self, dispatches=1, agent_tool="Task", other_tool=False):
         super().__init__({"reviewer_verdict": "resolves", "reviewer_notes": "ok"})
-        self.dispatch, self.agent_tool = dispatch, agent_tool
+        self.dispatches, self.agent_tool, self.other_tool = dispatches, agent_tool, other_tool
 
     async def run(self, prompt, options):
-        if self.dispatch:
-            res = await options.can_use_tool(
-                self.agent_tool, {"subagent_type": "tester_reviewer", "prompt": "x"}, None)
-            assert type(res).__name__ == "PermissionResultAllow"
-            await options.can_use_tool(
-                self.agent_tool, {"subagent_type": "tester_reviewer", "prompt": "again"}, None)
+        (matcher,) = options.hooks["PreToolUse"]
+        assert matcher.matcher == "Task|Agent"
+        inputs = [{"subagent_type": "tester_reviewer", "prompt": "x"}] * self.dispatches
+        if self.other_tool:
+            inputs.append({"subagent_type": "coder", "prompt": "x"})
+        for tool_input in inputs:
+            for cb in matcher.hooks:
+                res = await cb({"hook_event_name": "PreToolUse", "tool_name": self.agent_tool,
+                                "tool_input": tool_input, "tool_use_id": "t"}, "t", None)
+                assert res == {}
         return await super().run(prompt, options)
 
 
@@ -287,8 +291,25 @@ def test_tester_modified_detected(tmp_path, monkeypatch, tool):
     assert out["tester_modified"] is True and "tester_ran" not in out and out["worktree_fingerprint"] == "final"
 
 
-def test_tester_unmodified_and_not_dispatched(tmp_path, monkeypatch):
-    out = _run_tester(tmp_path, monkeypatch, DispatchingRunner(), ["same", "same"])
+def test_tester_unmodified(tmp_path, monkeypatch):
+    out = _run_tester(tmp_path, monkeypatch, DispatchingRunner(other_tool=True), ["same", "same"])
     assert out["tester_modified"] is False
-    out = _run_tester(tmp_path, monkeypatch, DispatchingRunner(dispatch=False), ["fp"])
+
+
+def test_tester_rerun_compares_with_last_snapshot(tmp_path, monkeypatch):
+    # coder fixed things between the two tester runs: only the last snapshot counts
+    out = _run_tester(tmp_path, monkeypatch, DispatchingRunner(dispatches=2), ["a", "b", "b"])
+    assert out["tester_modified"] is False
+    out = _run_tester(tmp_path, monkeypatch, DispatchingRunner(dispatches=2), ["a", "b", "c"])
+    assert out["tester_modified"] is True
+
+
+def test_tester_not_dispatched(tmp_path, monkeypatch):
+    out = _run_tester(tmp_path, monkeypatch, DispatchingRunner(dispatches=0, other_tool=True), ["fp"])
     assert out["tester_ran"] is False and "tester_modified" not in out
+
+
+def test_unfingerprintable_counts_as_modified(tmp_path, monkeypatch):
+    s = "unfingerprintable: nested repo"
+    out = _run_tester(tmp_path, monkeypatch, DispatchingRunner(), [s, s])
+    assert out["tester_modified"] is True

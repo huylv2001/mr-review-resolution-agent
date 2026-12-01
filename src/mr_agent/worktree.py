@@ -2,6 +2,7 @@
 import os
 import subprocess
 import tempfile
+import uuid
 from pathlib import Path
 
 from mr_agent.config import ProjectConfig
@@ -109,14 +110,24 @@ def is_reverted(wt: Path, sha: str, branch: str) -> bool:
     return bool(log.stdout.strip())
 
 
+UNFINGERPRINTABLE = "unfingerprintable:"
+
+
 def worktree_fingerprint(wt: Path) -> str:
     """Git tree sha of the whole worktree (tracked + untracked content and modes), via a temporary index.
 
-    The real index is never touched; ignored files are not part of the fingerprint.
+    The real index is never touched. NOT covered: ignored files and committed nested repos' contents.
+    Fails closed: if git cannot build the tree (e.g. a nested repo without a commit) it returns a sentinel
+    starting with "unfingerprintable:" plus a random uuid, so two sentinels never compare equal.
     """
-    with tempfile.TemporaryDirectory() as tmp:
-        env = {**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
-        for args in (("add", "-A"), ("write-tree",)):
-            proc = subprocess.run(
-                ["git", "-c", "core.fsmonitor=false", *args], cwd=wt, env=env, check=True, capture_output=True, text=True)
-    return proc.stdout.strip()
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
+            for args in (("add", "-A"), ("write-tree",)):
+                proc = subprocess.run(
+                    ["git", "-c", "core.fsmonitor=false", *args], cwd=wt, env=env, check=True,
+                    capture_output=True, text=True)
+        return proc.stdout.strip()
+    except (subprocess.CalledProcessError, OSError) as e:
+        reason = (getattr(e, "stderr", None) or str(e)).strip().splitlines()[:1]
+        return f"{UNFINGERPRINTABLE} {''.join(reason)[:80]} {uuid.uuid4()}"

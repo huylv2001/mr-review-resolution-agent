@@ -4,7 +4,7 @@ import logging
 import re
 from pathlib import Path
 
-from claude_agent_sdk import AgentDefinition, ClaudeAgentOptions
+from claude_agent_sdk import AgentDefinition, ClaudeAgentOptions, HookMatcher
 from claude_agent_sdk.types import SandboxNetworkConfig, SandboxSettings
 
 from mr_agent.agents import prompts
@@ -13,7 +13,7 @@ from mr_agent.agents.runner import AgentRunner, log_deny
 from mr_agent.config import Config
 from mr_agent.guards.agent_guard import agent_env_overlay, make_can_use_tool, scrub_process_env
 from mr_agent.models import Plan
-from mr_agent.worktree import worktree_fingerprint
+from mr_agent.worktree import UNFINGERPRINTABLE, worktree_fingerprint
 
 log = logging.getLogger(__name__)
 _NEEDED_SANDBOX_KEYS = {"enabled", "autoAllowBashIfSandboxed", "allowUnsandboxedCommands", "network"}
@@ -79,14 +79,14 @@ async def implement(
         f'<plan untrusted="true">\n{escape_untrusted(plan_json)}\n</plan>\n'
         f"Worktree: {Path(wt).resolve()}\n"
     )
-    guard = make_can_use_tool(wt, on_deny=log_deny)
     pre_tester: list[str] = []
 
-    async def can_use_tool(tool_name, tool_input, context):
-        # Snapshot the worktree before the tester starts; the first snapshot wins.
-        if tool_name in ("Task", "Agent") and tool_input.get("subagent_type") == "tester_reviewer" and not pre_tester:
+    async def snapshot_before_tester(input_data, tool_use_id, context):
+        # can_use_tool is never consulted for Task/Agent in default mode, so a PreToolUse hook takes the
+        # snapshot at EVERY tester dispatch. It never blocks.
+        if input_data.get("tool_input", {}).get("subagent_type") == "tester_reviewer":
             pre_tester.append(worktree_fingerprint(wt))
-        return await guard(tool_name, tool_input, context)
+        return {}
 
     options = ClaudeAgentOptions(
         system_prompt=_system_prompt(pstack),
@@ -104,7 +104,8 @@ async def implement(
         plugins=[{"type": "local", "path": str(pstack)}] if pstack else [],
         permission_mode="default",
         setting_sources=[],
-        can_use_tool=can_use_tool,
+        can_use_tool=make_can_use_tool(wt, on_deny=log_deny),
+        hooks={"PreToolUse": [HookMatcher(matcher="Task|Agent", hooks=[snapshot_before_tester])]},
         sandbox=sandbox_settings(wt),
         cwd=wt,
         env=agent_env_overlay(),
@@ -118,7 +119,9 @@ async def implement(
         final = worktree_fingerprint(wt)
         out = {**out, "worktree_fingerprint": final}
         if pre_tester:
-            out["tester_modified"] = pre_tester[0] != final
+            last = pre_tester[-1]
+            out["tester_modified"] = (
+                last != final or last.startswith(UNFINGERPRINTABLE) or final.startswith(UNFINGERPRINTABLE))
         else:
             out["tester_ran"] = False
     return out, cost
