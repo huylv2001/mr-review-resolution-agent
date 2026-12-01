@@ -192,6 +192,30 @@ Use it: `/mr-review` (queue), `/mr-review show 12`, `/mr-review approve 12`, `/m
 the installed skill points at it. `mr-agent run` (the poller) and anything that opens `$EDITOR`
 (`approve --edit-reply`, `reply`) still run in a normal terminal.
 
+## Keeping costs down
+
+`mr-agent cost [--days N]` shows where the money went (every agent call is logged with its role, model and cost):
+totals by role and model, what failed calls were charged (a failed call is charged its whole `usd_per_call`), the
+most expensive items, and today's spend against the daily limit. Use it before tuning anything.
+
+Three levers, all in `config.toml`:
+
+- **Models per role.** The expensive part is usually the implementation (many turns of reading, editing and running
+  checks), while the plan is where the safety decisions are made (is this a code change? a UI change? which category?).
+  A common split is a stronger model for planning and a cheaper one for the mechanical edits:
+  ```toml
+  model = "claude-sonnet-5-5"          # general default, also review and retries
+  implement_model = "claude-haiku-5-5"  # first attempt of every implementation
+  ```
+  With only `implement_model` set, the tester stays on `model` (the reviewer should not be the weaker model) and a
+  retry also uses `model`, so a cheap first attempt that fails is redone by the stronger one. Set `plan_model`,
+  `review_model` and `retry_model` explicitly to change that. A smaller model is a quality trade-off: look closely at the
+  first diffs it produces before you rely on it.
+- **Skip comments that are not worth an agent call.** `ignore_authors = ["review-bot"]` drops every comment of a user;
+  `skip_patterns = ["· low\\]", "(?i)^nit:"]` drops comments whose body matches. A skipped comment creates no item and
+  costs nothing; it is written once to the audit log as `filtered_comment` (see `mr-agent audit`).
+- **Limits.** `max_turns`, `limits.usd_per_call` and `limits.usd_per_day` cap a single call and a day.
+
 ## Auto-rebase
 
 With `auto_rebase = true`, an MR of yours that GitLab reports as needing a rebase (`need_rebase`) is rebased
@@ -396,6 +420,13 @@ model = "claude-sonnet-5-5"
 max_turns = 40
 thread_timeout_s = 1200            # also the timeout for each build/test/lint command
 only_own_mrs = true
+# Cost control (see "Keeping costs down"): models per role, empty = use `model`
+plan_model = ""                    # Resolution agent: reads the thread and the code, classifies, drafts
+implement_model = ""               # Poteto agent and its coder, first attempt
+review_model = ""                  # the read-only tester subagent that checks the diff
+retry_model = ""                   # implementation from the second attempt on (empty = `model`)
+ignore_authors = []                # usernames whose comments never become items
+skip_patterns = []                 # case-insensitive regexes: a matching comment never becomes an item
 auto_rebase = false                # rebase an MR GitLab says needs it, when none of its items holds work
 trusted_reviewers = []             # usernames trusted regardless of project access level
 

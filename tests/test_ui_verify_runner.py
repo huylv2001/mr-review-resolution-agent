@@ -450,3 +450,10 @@ def test_an_interrupt_during_the_build_kills_it_and_cleans_up(env, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         env.run(build=interrupted)
     assert killed and not (env.home / "ui-build" / "1" / env.c2).exists() and env.store.evidence_running() == []
+
+
+def test_each_ui_verify_call_is_recorded_in_the_cost_log(env):
+    env.run()
+    rows = env.store.calls_since(0)
+    assert [(r["role"], r["item_id"], r["ok"]) for r in rows] == [("ui_verify", i.id, True) for i in env.items]
+    assert all(r["usd"] == pytest.approx(0.2) and r["model"] == env.cfg.model for r in rows)

@@ -116,3 +116,40 @@ def test_load_validates_and_names_the_project(home):
         '[projects.4.ui_verify]\nenabled = true\n')
     with pytest.raises(ValueError, match="project 4"):
         config.load()
+
+
+# --- cost control: models per role and comment filters ---
+
+@pytest.mark.parametrize("role", ["plan", "implement", "review", "retry"])
+def test_role_models_default_to_the_general_model(role):
+    cfg = Config(gitlab_url="u", model="claude-sonnet-5-5")
+    assert cfg.model_for(role) == "claude-sonnet-5-5"
+
+
+def test_role_models_override_only_their_role():
+    cfg = Config(gitlab_url="u", model="m", implement_model="haiku-x")
+    assert (cfg.model_for("plan"), cfg.model_for("implement"), cfg.model_for("review")) == ("m", "haiku-x", "m")
+    assert cfg.model_for("retry") == "m"  # a retry does not inherit the cheap model: it falls back to `model`
+
+
+def test_unknown_role_is_an_error():
+    with pytest.raises(ValueError, match="role"):
+        Config(gitlab_url="u").model_for("dream")
+
+
+def test_role_models_and_filters_round_trip_through_toml(home):
+    cfg = Config(gitlab_url="https://gl.example.com", plan_model="a", implement_model="b", review_model="c",
+                 retry_model="d", ignore_authors=["bot"], skip_patterns=["· low\\]", "nit:"])
+    config.save(cfg)
+    assert config.load() == cfg
+
+
+def test_filters_default_to_empty():
+    cfg = Config(gitlab_url="u")
+    assert cfg.ignore_authors == [] and cfg.skip_patterns == []
+
+
+def test_an_invalid_skip_pattern_is_a_config_error_naming_the_key(home):
+    (config.home() / "config.toml").write_text('gitlab_url = "https://gl.example.com"\nskip_patterns = ["(unclosed"]\n')
+    with pytest.raises(ValueError, match="skip_patterns"):
+        config.load()

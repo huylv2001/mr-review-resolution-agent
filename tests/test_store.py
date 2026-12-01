@@ -220,3 +220,19 @@ def test_evidence_claim_is_exclusive_across_connections(home):
     [t.start() for t in threads]
     [t.join() for t in threads]
     assert sum(r is not None for r in results) == 1
+
+
+# --- agent call log ---
+
+def test_record_call_and_read_back(store):
+    store.record_call(item_id=4, project_id=1, mr_iid=7, role="plan", model="m", usd=0.5, ok=True, now=100.0)
+    store.record_call(item_id=None, project_id=None, mr_iid=None, role="implement", model="h", usd=5.0, ok=False, now=200.0)
+    rows = store.calls_since(0)
+    assert [(r["role"], r["model"], r["usd"], r["ok"], r["item_id"]) for r in rows] == [
+        ("plan", "m", 0.5, True, 4), ("implement", "h", 5.0, False, None)]
+
+
+def test_calls_since_filters_by_time(store):
+    store.record_call(1, 1, 7, "plan", "m", 0.1, True, now=100.0)
+    store.record_call(1, 1, 7, "plan", "m", 0.2, True, now=500.0)
+    assert [r["usd"] for r in store.calls_since(300.0)] == [0.2]

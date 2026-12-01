@@ -188,6 +188,7 @@ async def verify_mr(
                               report.diff if report else "")
             visits, cost = await verify_screens(agent_runner, dev, uv.app_id, [target], cfg, uv, remaining, shot, steps)
             spent += cost
+            store.record_call(t.id, t.project_id, t.mr_iid, "ui_verify", cfg.model, cost, True)
             visit = visits[0] if visits else None
             if visit is None:
                 results[t.id] = ("not_reached", "the agent returned no result", steps, str(d))

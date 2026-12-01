@@ -64,7 +64,7 @@ def _system_prompt(pstack: Path | None) -> str:
 
 
 async def implement(
-    runner: AgentRunner, wt: Path, plan: Plan, comment: str, cfg: Config, budget_usd: float,
+    runner: AgentRunner, wt: Path, plan: Plan, comment: str, cfg: Config, budget_usd: float, attempt: int = 0,
 ) -> tuple[dict | None, float]:
     check_sandbox_support()
     if budget_usd <= 0:
@@ -80,6 +80,8 @@ async def implement(
         f"Worktree: {Path(wt).resolve()}\n"
     )
     pre_tester: list[str] = []
+    work_model = cfg.model_for("retry" if attempt >= 1 else "implement")  # orchestrator and coder
+    review_model = cfg.model_for("review")  # the read-only tester that checks the diff
 
     async def snapshot_before_tester(input_data, tool_use_id, context):
         # can_use_tool is never consulted for Task/Agent in default mode, so a PreToolUse hook takes the
@@ -94,11 +96,12 @@ async def implement(
         agents={
             "coder": AgentDefinition(
                 description="Implements the plan by editing code and running build/tests.",
-                prompt=prompts.CODER, tools=["Read", "Edit", "Write", "Bash", "Grep", "Glob"],
+                prompt=prompts.CODER, tools=["Read", "Edit", "Write", "Bash", "Grep", "Glob"], model=work_model,
             ),
             "tester_reviewer": AgentDefinition(
                 description="Read-only verification of the diff against the comment and plan.",
                 prompt=prompts.TESTER, tools=["Read", "Bash", "Grep", "Glob"], disallowedTools=["Edit", "Write"],
+                model=review_model,
             ),
         },
         plugins=[{"type": "local", "path": str(pstack)}] if pstack else [],
@@ -111,7 +114,7 @@ async def implement(
         env=agent_env_overlay(),
         max_turns=cfg.max_turns,
         max_budget_usd=budget_usd,
-        model=cfg.model,
+        model=work_model,
         output_format={"type": "json_schema", "schema": prompts.VERDICT_SCHEMA},
     )
     out, cost = await runner.run(prompt, options)

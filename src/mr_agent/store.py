@@ -37,6 +37,10 @@ CREATE TABLE IF NOT EXISTS evidence (
   status TEXT NOT NULL, dir TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '',
   steps TEXT NOT NULL DEFAULT '[]', pid INTEGER, started_at REAL NOT NULL, created_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS agent_calls (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, item_id INTEGER, project_id INTEGER, mr_iid INTEGER,
+  role TEXT NOT NULL, model TEXT NOT NULL, usd REAL NOT NULL, ok INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS flags (name TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS cost (day TEXT PRIMARY KEY, usd REAL NOT NULL);
 """
@@ -153,6 +157,19 @@ class Store:
     def count_events(self, kind: str, since_s: int) -> int:
         return self.conn.execute("SELECT COUNT(*) FROM audit WHERE kind=? AND ts>=?",
                                  (kind, time.time() - since_s)).fetchone()[0]
+
+    # --- cost log: one row per agent call, to see where the money goes ---
+
+    def record_call(self, item_id: int | None, project_id: int | None, mr_iid: int | None, role: str, model: str,
+                    usd: float, ok: bool, now: float | None = None) -> None:
+        self.conn.execute("INSERT INTO agent_calls (ts, item_id, project_id, mr_iid, role, model, usd, ok)"
+                          " VALUES (?,?,?,?,?,?,?,?)",
+                          (time.time() if now is None else now, item_id, project_id, mr_iid, role, model, usd, int(ok)))
+        self.conn.commit()
+
+    def calls_since(self, ts: float) -> list[dict]:
+        rows = self.conn.execute("SELECT * FROM agent_calls WHERE ts >= ? ORDER BY id", (ts,)).fetchall()
+        return [{**dict(r), "ok": bool(r["ok"])} for r in rows]
 
     # --- UI verifier evidence ---
 
