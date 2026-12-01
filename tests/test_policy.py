@@ -1,0 +1,72 @@
+from mr_agent.config import PolicyConfig
+from mr_agent.models import Category, Plan, ValidationReport
+from mr_agent.policy import decide
+
+
+def plan(kind="code_change", category=Category.rename_typo, ui=False):
+    return Plan(kind=kind, category=category, ui_signal=ui, summary="s", steps=[], files=["a.py"], draft_reply="r")
+
+
+def report(**kw):
+    d = dict(build_ok=True, tests_ok=True, flaky=False, lint_only=False, reviewer_verdict="resolves",
+             reviewer_notes="", diff="", lines_changed=5, files_changed=["src/a.py"], violations=[])
+    d.update(kw)
+    return ValidationReport(**d)
+
+
+CFG = PolicyConfig()
+
+
+def test_ui_change_never_auto():
+    d = decide(plan(), report(files_changed=["app/LoginView.swift"]), CFG, 3, 0)
+    assert d.action == "require_approval" and d.ui_change is True
+    d = decide(plan(ui=True), report(), CFG, 3, 0)
+    assert d.action == "require_approval" and d.ui_change is True
+
+
+def test_sensitive_path_escalates():
+    d = decide(plan(), report(files_changed=["db/migrations/001.sql"]), CFG, 3, 0)
+    assert d.action == "escalate" and d.ui_change is False
+
+
+def test_size_threshold_escalates():
+    assert decide(plan(), report(lines_changed=201), CFG, 3, 0).action == "escalate"
+    assert decide(plan(), report(lines_changed=200), CFG, 3, 0).action == "auto_deliver"
+    files = [f"src/f{i}.py" for i in range(11)]
+    assert decide(plan(), report(files_changed=files), CFG, 3, 0).action == "escalate"
+
+
+def test_flaky_retries_then_escalates():
+    r = report(tests_ok=False, flaky=True)
+    assert decide(plan(), r, CFG, 2, 0).action == "retry"
+    assert decide(plan(), r, CFG, 2, 1).action == "retry"
+    assert decide(plan(), r, CFG, 2, 2).action == "escalate"
+    assert decide(plan(), report(build_ok=False, lint_only=True), CFG, 2, 0).action == "retry"
+    assert decide(plan(), report(build_ok=False), CFG, 2, 0).action == "escalate"
+
+
+def test_escalate_conditions():
+    assert decide(plan(), report(violations=["x"]), CFG, 3, 0).action == "escalate"
+    assert decide(plan(), report(reviewer_verdict="does_not_resolve"), CFG, 3, 0).action == "escalate"
+    assert decide(plan(), report(reviewer_verdict="unsure"), CFG, 3, 0).action == "escalate"
+    assert decide(plan(kind="optional_suggestion"), report(), CFG, 3, 0).action == "escalate"
+    assert decide(plan(kind="unclear"), report(), CFG, 3, 0).action == "escalate"
+
+
+def test_level1_requires_approval():
+    d = decide(plan(), report(), CFG, 1, 0)
+    assert d.action == "require_approval" and d.ui_change is False
+
+
+def test_level2_auto_delivers_rename():
+    assert decide(plan(), report(), CFG, 2, 0).action == "auto_deliver"
+
+
+def test_other_category_never_auto():
+    assert decide(plan(category=Category.other), report(), CFG, 3, 0).action == "require_approval"
+
+
+def test_answer_question_needs_level_3():
+    p = plan(kind="question", category=Category.answer_question)
+    assert decide(p, report(), CFG, 2, 0).action == "require_approval"
+    assert decide(p, report(), CFG, 3, 0).action == "auto_deliver"
