@@ -124,7 +124,7 @@ While something waits for you, nothing touches GitLab: the branch, patch and dra
 | Command | What it does |
 |---|---|
 | `mr-agent queue` | Items awaiting approval or escalated: id, MR, state, category, reason. Items touching UI are flagged `⚠ UI change — needs visual check` |
-| `mr-agent show ID` | Plan, checks, reviewer notes, violations, diff, policy reasons, draft reply, commit |
+| `mr-agent show ID` | Reviewer comment, plan, checks, reviewer notes, violations, diff, policy reasons, draft reply, commit |
 | `mr-agent approve ID [--edit-reply]` | Approve the item's validated commit and reply (`--edit-reply` opens `$EDITOR`). Only for `AWAITING_APPROVAL` |
 | `mr-agent reject ID [--note TEXT]` | Reject (final), drop its unpushed commit, demote the category one trust level |
 | `mr-agent retry ID --guidance TEXT` | Plan again from `TRIAGED` with your hint (attempts reset to 0); drops its unpushed commit |
@@ -147,8 +147,8 @@ Notes:
   commit drops cleanly, later unpushed items of the same MR go back to `TRIAGED` (planned again on the
   new base); on a rebase conflict they become `ESCALATED` with reason `rebase_conflict` and the commit
   stays in the worktree for you to resolve.
-- The `show` command prints the plan summary and the thread id; the reviewer's comment text itself is not
-  stored locally.
+- `show` prints the reviewer's original comment (stored with the item, shown as untrusted text with ANSI
+  escapes and control characters stripped), the plan, checks, diff and draft reply.
 
 ## Delivery
 

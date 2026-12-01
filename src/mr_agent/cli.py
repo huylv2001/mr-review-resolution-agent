@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -77,6 +78,15 @@ def _fake_gitlab(fixture: Path, remote: Path) -> tuple[FakeGitLab, Config]:
 
 # --- reading the queue ---
 
+_TERMINAL_UNSAFE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]"
+                              r"|[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def terminal_safe(text: str) -> str:
+    """Strip ANSI escape sequences and control characters (except newline and tab) from untrusted text."""
+    return _TERMINAL_UNSAFE.sub("", text)
+
+
 def _last_reasons(store: Store) -> dict[int, str]:
     return {e["item"]: e["reason"] for e in store.audit_log() if e["kind"] == "transition"}
 
@@ -101,6 +111,9 @@ def show(item_id: int = typer.Argument(..., metavar="ID")) -> None:
     typer.echo(f"Item {i.id}  !{i.mr_iid} (project {i.project_id})  thread {i.discussion_id}  {i.state.value}")
     if i.decision and i.decision.ui_change:
         typer.echo(UI_LABEL)
+    if i.comment_text is not None:
+        typer.echo(f"\nReviewer comment (untrusted text, from {terminal_safe(i.comment_author or 'unknown')}):")
+        typer.echo("\n".join(f"  | {line}" for line in terminal_safe(i.comment_text).splitlines()))
     if i.plan:
         typer.echo(f"\nPlan ({i.plan.kind}, {i.plan.category}): {i.plan.summary}")
         typer.echo("\n".join(f"  - {s}" for s in i.plan.steps))

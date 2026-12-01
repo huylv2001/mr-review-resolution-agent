@@ -70,5 +70,6 @@ def collect(gl: GitLabClient, store, cfg: Config, me: User,
                 if item.state not in TERMINAL:
                     store.transition(item, State.SKIPPED, "superseded")
             created.append(store.upsert_item(mr.project_id, mr.iid, d.id, note.id,
-                                             base_sha=mr.sha, force_new=reopened))
+                                             base_sha=mr.sha, force_new=reopened,
+                                             comment_text=note.body, comment_author=note.author.username))
     return created

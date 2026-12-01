@@ -115,6 +115,17 @@ def test_show_displays_everything(home):
         assert needle in out, needle
 
 
+def test_show_prints_comment_stripped_of_escapes(home):
+    store, item = new_item(home)
+    item.comment_text = "Please fix\x1b[2J\x1b]0;pwned\x07 this\rnow\tok\nline2\x08"
+    item.comment_author = "rev\x1b[31m"
+    store.save(item)
+    out = invoke("show", str(item.id)).output
+    assert "Reviewer comment" in out and "untrusted" in out and "from rev" in out
+    assert "Please fix this" in out and "now\tok" in out and "line2" in out
+    assert not any(c in out for c in "\x1b\r\x07\x08") and "pwned" not in out
+
+
 def test_unknown_item_is_an_error(home):
     r = invoke("show", "99")
     assert r.exit_code == 1 and "No item 99" in r.output

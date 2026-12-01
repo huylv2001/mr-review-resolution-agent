@@ -22,7 +22,8 @@ CREATE TABLE IF NOT EXISTS items (
   plan TEXT, report TEXT, decision TEXT,
   attempts INTEGER NOT NULL DEFAULT 0,
   commit_sha TEXT, diff_hash TEXT, reply_hash TEXT, reply_text TEXT, guidance TEXT,
-  base_sha TEXT NOT NULL DEFAULT '', category TEXT, approved_sha TEXT
+  base_sha TEXT NOT NULL DEFAULT '', category TEXT, approved_sha TEXT,
+  comment_text TEXT, comment_author TEXT
 );
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL
@@ -57,8 +58,10 @@ class Store:
         self.conn = sqlite3.connect(path)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(_SCHEMA)
-        if "approved_sha" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(items)")}:
-            self.conn.execute("ALTER TABLE items ADD COLUMN approved_sha TEXT")
+        cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(items)")}
+        for col in ("approved_sha", "comment_text", "comment_author"):
+            if col not in cols:
+                self.conn.execute(f"ALTER TABLE items ADD COLUMN {col} TEXT")
         self.conn.commit()
 
     def _item(self, r: sqlite3.Row) -> WorkItem:
@@ -70,10 +73,12 @@ class Store:
             commit_sha=r["commit_sha"], diff_hash=r["diff_hash"], reply_hash=r["reply_hash"],
             reply_text=r["reply_text"], guidance=r["guidance"], base_sha=r["base_sha"],
             category=Category(r["category"]) if r["category"] else None, approved_sha=r["approved_sha"],
+            comment_text=r["comment_text"], comment_author=r["comment_author"],
         )
 
     def upsert_item(self, project_id: int, mr_iid: int, discussion_id: str,
-                    last_note_id: int, base_sha: str = "", force_new: bool = False) -> WorkItem:
+                    last_note_id: int, base_sha: str = "", force_new: bool = False,
+                    comment_text: str | None = None, comment_author: str | None = None) -> WorkItem:
         """Return the latest item for the thread if it covers last_note_id, else start a new round.
 
         force_new starts a new round even if the latest item already covers last_note_id."""
@@ -81,9 +86,10 @@ class Store:
         if cur is not None and cur.last_note_id >= last_note_id and not force_new:
             return cur
         c = self.conn.execute(
-            "INSERT INTO items (project_id, mr_iid, discussion_id, last_note_id, state, base_sha)"
-            " VALUES (?,?,?,?,?,?)",
-            (project_id, mr_iid, discussion_id, last_note_id, State.NEW.value, base_sha))
+            "INSERT INTO items (project_id, mr_iid, discussion_id, last_note_id, state, base_sha,"
+            " comment_text, comment_author) VALUES (?,?,?,?,?,?,?,?)",
+            (project_id, mr_iid, discussion_id, last_note_id, State.NEW.value, base_sha,
+             comment_text, comment_author))
         self.conn.commit()
         return self.get(c.lastrowid)
 
@@ -106,10 +112,12 @@ class Store:
     def _save_sql(self, item: WorkItem, state: State):
         self.conn.execute(
             "UPDATE items SET last_note_id=?, state=?, plan=?, report=?, decision=?, attempts=?, commit_sha=?,"
-            " diff_hash=?, reply_hash=?, reply_text=?, guidance=?, base_sha=?, category=?, approved_sha=? WHERE id=?",
+            " diff_hash=?, reply_hash=?, reply_text=?, guidance=?, base_sha=?, category=?, approved_sha=?,"
+            " comment_text=?, comment_author=? WHERE id=?",
             (item.last_note_id, state.value, _dump(item.plan), _dump(item.report), _dump(item.decision),
              item.attempts, item.commit_sha, item.diff_hash, item.reply_hash, item.reply_text, item.guidance,
-             item.base_sha, item.category.value if item.category else None, item.approved_sha, item.id))
+             item.base_sha, item.category.value if item.category else None, item.approved_sha,
+             item.comment_text, item.comment_author, item.id))
 
     def save(self, item: WorkItem) -> None:
         with self.conn:

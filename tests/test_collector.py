@@ -154,3 +154,15 @@ def test_reopen_callback_fires_once_without_trusted_note(fake_gl, store, cfg, la
         assert collect(fake_gl, store, cfg, me, on_reopened=reopened.append) == []
     assert [i.id for i in reopened] == [done.id]
     assert store.find(1, 7, "d1").id == done.id
+
+
+def test_collector_stores_comment_text_and_author(fake_gl, tmp_path):
+    from mr_agent.collector import collect
+    from mr_agent.config import Config, ProjectConfig
+    from mr_agent.store import Store
+    store = Store(tmp_path / "s.db")
+    cfg = Config(gitlab_url="https://x", projects={1: ProjectConfig(local_path="x")})
+    items = collect(fake_gl, store, cfg, fake_gl.current_user())
+    d1 = next(i for i in items if i.discussion_id == "d1")
+    got = store.get(d1.id)
+    assert (got.comment_text, got.comment_author) == ("Please handle None inputs.", "rev")

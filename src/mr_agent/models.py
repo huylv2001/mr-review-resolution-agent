@@ -148,3 +148,5 @@ class WorkItem:
     base_sha: str = ""
     category: Category | None = None
     approved_sha: str | None = None
+    comment_text: str | None = None  # the reviewer note that started this item (untrusted)
+    comment_author: str | None = None
