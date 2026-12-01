@@ -30,9 +30,10 @@ def _sbpl(s: str) -> str:
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def sandbox_profile(wt: Path) -> str:
-    """SBPL profile for the validation checks of worktree `wt`."""
+def sandbox_profile(wt: Path, extra_writable: "tuple[Path, ...] | list[Path]" = ()) -> str:
+    """SBPL profile for the validation checks of worktree `wt` (`extra_writable`: more directories to allow writes in)."""
     writable = [os.path.realpath(wt), os.path.realpath(tempfile.gettempdir()), "/private/tmp", "/private/var/folders"]
+    writable += [os.path.realpath(p) for p in extra_writable]
     writable += [os.path.realpath(p) for p in map(os.path.expanduser, _CACHE_DIRS) if os.path.exists(p)]
     subpaths = " ".join(f"(subpath {_sbpl(p)})" for p in dict.fromkeys(writable))
     return ("(version 1)\n(allow default)\n"

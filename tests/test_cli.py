@@ -582,3 +582,170 @@ def test_approve_edit_reply_needs_a_single_item(ready):
     r = invoke("approve", str(item.id), "98", "--edit-reply")
     assert r.exit_code == 1 and "one item at a time" in r.output
     assert orch.store.get(item.id).state == State.AWAITING_APPROVAL
+
+
+# --- ui-verify ---
+
+def _uv_config(*project_ids):
+    config.save(config.Config(gitlab_url="https://gl.example.com",
+                              projects={pid: config.ProjectConfig(local_path="/x") for pid in project_ids}))
+
+
+def _evidence(store, item, status="ok", tip=None, summary="the badge is top-left", pngs=("1.png", "2.png"), home=None):
+    tip = tip or item.commit_sha or "a" * 40
+    d = (home or config.home()) / "evidence" / str(item.id) / tip
+    d.mkdir(parents=True, exist_ok=True)
+    for name in pngs:
+        (d / name).write_bytes(b"png")
+    eid = store.evidence_start(item.id, tip, "ios", 1, 1.0)
+    store.evidence_finish(eid, status, str(d), summary, ["mcp__maestro__run {}"])
+    return store.evidence_for_item(item.id)[0]
+
+
+def _fake_verify(rows, calls):
+    async def fake(store, cfg, agent_runner, home, project_id, mr_iid, **kw):
+        calls.append((project_id, mr_iid, kw.get("item_ids")))
+        return rows(store) if callable(rows) else rows
+    return fake
+
+
+def test_ui_verify_runs_and_prints_one_line_per_item(home, monkeypatch):
+    store, item = new_item(home, kind="code_change", category=Category.null_check)
+    _uv_config(1)
+    calls = []
+    monkeypatch.setattr(cli, "verify_mr", _fake_verify(lambda s: [_evidence(s, item)], calls))
+    r = invoke("ui-verify", "7")
+    assert r.exit_code == 0, r.output
+    assert calls == [(1, 7, None)]
+    assert f"item {item.id}: ok" in r.output and "the badge is top-left" in r.output
+
+
+def test_ui_verify_item_option_limits_the_run(home, monkeypatch):
+    store, item = new_item(home, kind="code_change", category=Category.null_check)
+    _uv_config(1)
+    calls = []
+    monkeypatch.setattr(cli, "verify_mr", _fake_verify([], calls))
+    invoke("ui-verify", "7", "--item", str(item.id))
+    assert calls == [(1, 7, [item.id])]
+
+
+def test_verify_ui_alias(home, monkeypatch):
+    store, item = new_item(home, kind="code_change", category=Category.null_check)
+    _uv_config(1)
+    calls = []
+    monkeypatch.setattr(cli, "verify_mr", _fake_verify([], calls))
+    assert invoke("verify-ui", "7").exit_code == 0 and calls == [(1, 7, None)]
+
+
+def test_ui_verify_nothing_to_verify_says_so(home, monkeypatch):
+    new_item(home, kind="code_change", category=Category.null_check)
+    _uv_config(1)
+    monkeypatch.setattr(cli, "verify_mr", _fake_verify([], []))
+    r = invoke("ui-verify", "7")
+    assert r.exit_code == 0 and "Nothing to verify" in r.output
+
+
+def test_ui_verify_reports_a_running_verification(home, monkeypatch):
+    store, item = new_item(home, kind="code_change", category=Category.null_check)
+    _uv_config(1)
+    eid = store.evidence_start(item.id, "a" * 40, "ios", 777, 1.0)
+    monkeypatch.setattr(cli, "verify_mr", _fake_verify(lambda s: s.evidence_running(), []))
+    r = invoke("ui-verify", "7")
+    assert "already running" in r.output and "777" in r.output and eid
+
+
+def test_ui_verify_exits_1_when_an_item_errored(home, monkeypatch):
+    store, item = new_item(home, kind="code_change", category=Category.null_check)
+    _uv_config(1)
+    monkeypatch.setattr(cli, "verify_mr", _fake_verify(lambda s: [_evidence(s, item, status="error", summary="build failed")], []))
+    r = invoke("ui-verify", "7")
+    assert r.exit_code == 1 and "error" in r.output and "build failed" in r.output
+
+
+def test_ui_verify_needs_project_when_several(home, monkeypatch):
+    new_item(home, kind="code_change", category=Category.null_check)
+    _uv_config(1, 2)
+    monkeypatch.setattr(cli, "verify_mr", _fake_verify([], []))
+    r = invoke("ui-verify", "7")
+    assert r.exit_code == 1 and "--project" in r.output and "1" in r.output and "2" in r.output
+    assert invoke("ui-verify", "7", "--project", "1").exit_code == 0
+
+
+def test_ui_verify_unknown_mr_is_an_error(home, monkeypatch):
+    new_item(home, kind="code_change", category=Category.null_check)
+    _uv_config(1)
+    monkeypatch.setattr(cli, "verify_mr", _fake_verify([], []))
+    r = invoke("ui-verify", "99")
+    assert r.exit_code == 1 and "!99" in r.output
+
+
+def test_ui_verify_without_config_points_to_setup(home):
+    r = invoke("ui-verify", "7")
+    assert r.exit_code == 1 and "setup" in r.output
+
+
+def test_ui_verify_needs_an_mr_unless_purging(home):
+    _uv_config(1)
+    assert invoke("ui-verify").exit_code != 0
+
+
+def test_ui_verify_does_not_take_the_run_lock(home, monkeypatch):
+    from mr_agent.lock import run_lock
+    store, item = new_item(home, kind="code_change", category=Category.null_check)
+    _uv_config(1)
+    monkeypatch.setattr(cli, "verify_mr", _fake_verify([], []))
+    monkeypatch.setattr("mr_agent.cli_common.LOCK_TIMEOUT_S", 0.1)
+    with run_lock(home, 5):
+        assert invoke("ui-verify", "7").exit_code == 0
+
+
+def test_ui_verify_purge_deletes_dirs_and_rows(home):
+    store, item = new_item(home, kind="code_change", category=Category.null_check)
+    _uv_config(1)
+    ev = _evidence(store, item)
+    stray = home / "evidence" / "999" / ("c" * 40)
+    stray.mkdir(parents=True)
+    outside = home / "keep-me"
+    outside.mkdir()
+    r = invoke("ui-verify", "--purge")
+    assert r.exit_code == 0 and "Purged" in r.output
+    assert not Path(ev.dir).exists() and not stray.exists() and outside.exists()
+    assert store.evidence_for_item(item.id) == []
+
+
+def test_show_lists_evidence_paths_and_marks_older_builds(ready):
+    orch, item = ready
+    _evidence(orch.store, item, tip="b" * 40, summary="an old look")
+    current = _evidence(orch.store, item, summary="the badge is top-left")
+    out = invoke("show", str(item.id)).output
+    assert "UI evidence (ok, ios, build " + item.commit_sha[:10] in out and "the badge is top-left" in out
+    assert str(Path(current.dir) / "1.png") in out and str(Path(current.dir) / "2.png") in out
+    assert "(older build)" in out and "an old look" in out
+    assert f'open "{current.dir}"' in out
+
+
+def test_show_without_evidence_has_no_evidence_section(ready):
+    orch, item = ready
+    assert "UI evidence" not in invoke("show", str(item.id)).output
+
+
+def test_module_entry_point_runs():
+    import subprocess
+    import sys
+    r = subprocess.run([sys.executable, "-m", "mr_agent", "--help"], capture_output=True, text=True)
+    assert r.returncode == 0 and "ui-verify" in r.stdout
+
+
+def test_ui_verify_turns_sigterm_into_an_interrupt_so_cleanup_runs(home, monkeypatch):
+    import signal
+    store, item = new_item(home, kind="code_change", category=Category.null_check)
+    _uv_config(1)
+    monkeypatch.setattr(cli, "verify_mr", _fake_verify([], []))
+    before = signal.getsignal(signal.SIGTERM)
+    try:
+        invoke("ui-verify", "7")
+        handler = signal.getsignal(signal.SIGTERM)
+        with pytest.raises(KeyboardInterrupt):
+            handler(signal.SIGTERM, None)
+    finally:
+        signal.signal(signal.SIGTERM, before)

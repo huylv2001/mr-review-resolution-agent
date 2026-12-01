@@ -202,6 +202,51 @@ never touched: you get one notification. It follows the same guard as delivery (
 protected or default source branch) and counts toward `push_per_hour`. Failures (for example a token without
 permission) are audited and notified once. Design: `docs/specs/2026-12-01-auto-rebase-design.md`.
 
+## UI verification (optional)
+
+`mr-agent ui-verify 597` builds the current tip of MR `!597` **once**, installs it on a dedicated iOS simulator
+(`mr-agent-<project id>`, never your own simulators), and lets a Claude subagent find the screen of each UI item that
+waits for approval **by itself** and photograph it. `mr-agent show ID` lists the screenshots and `/mr-review` describes
+them. It is evidence only: it never changes an item, a policy decision or a trust level, never uploads images to
+GitLab, and you still decide. Off by default; v1 supports iOS (Android and web come later).
+
+Prerequisites: Xcode, `maestro` 2.11 or newer on `PATH` (the agent drives the simulator through `maestro mcp`), and a
+`build_cmd` that builds your app for the simulator.
+
+```toml
+[projects.129.ui_verify]
+enabled = true
+platform = "ios"
+app_id = "vn.vtvprime.SeeNow"               # bundle id
+device = "iPhone 17 Pro"                    # simulator device type
+build_cmd = '''xcodebuild -scheme SeeNow -destination "generic/platform=iOS Simulator" -derivedDataPath "$MR_AGENT_BUILD_DIR" build && rm -rf out && mkdir out && cp -R "$MR_AGENT_BUILD_DIR/Build/Products/Debug-iphonesimulator/SeeNow.app" out/'''
+app_path = "out/SeeNow.app"                 # must end up INSIDE the build copy: copy it there, as above
+# auto = false          # true: the scheduler starts it by itself (at most one run per MR per 30 minutes)
+# build_timeout_s = 3600, timeout_s = 900, max_usd = 1.0, max_steps = 40
+```
+
+`build_cmd` runs in a detached copy of the commit (never in your MR worktree; `app_path` is looked up inside that copy and may not point outside it, so copy the `.app` there) with `MR_AGENT_SHA`, `MR_AGENT_DEVICE` and
+`MR_AGENT_BUILD_DIR` (a persistent per-project cache, so later builds are incremental). Only the build is sandboxed
+(no outbound network except localhost, no Keychain, writes only to the copy, temp dirs, caches and the build cache), so
+dependencies must already be cached. `max_usd` is the total budget of one run; the spike measured about $0.50 for one
+small item, so raise it for MRs with several UI items. The whole `max_usd` is reserved when the agent session starts and the unused part is refunded when it ends normally, so a failed, timed-out or killed run is charged all of it.
+
+Evidence lives in `~/.config/mr-agent/evidence/<item>/<commit>/` (mode `0700`). It is deleted when the MR is merged or
+closed, 14 days after the item ends, or at once with `mr-agent ui-verify --purge`.
+
+**Residual risk.** Controlling the simulator needs local daemons and a display, so the device tools run outside the
+sandbox. They are mr-agent's own code; the model can only call three Maestro tools (`inspect_screen`, `take_screenshot`
+and `run` with an inline flow), and every flow is checked against an allowlist: no scripts (JavaScript has network
+access), no `runFlow`, `openLink`, state or keychain commands, no file arguments, no cloud tools. The app under test is
+the agent's own change and runs on the simulator with your Mac's network. Through the UI the model can still reach
+other apps on that simulator (Safari, Settings) and, with them, the network: `launchApp` is pinned to your app and
+`pressKey` is limited to Enter, Backspace and Tab, but edge swipes and links inside the app cannot be blocked. Treat
+the simulator as disposable (it is erased before every run) and do not sign in to anything on it.
+
+Smoke checklist before relying on it: run the spike steps in `docs/specs/2026-12-01-ui-verifier-spike.md`; verify one
+MR end to end and open the screenshots; break `build_cmd` on purpose (expect `error: build failed`); kill the process
+mid-run and run again (the stale run is reaped); `ui-verify --purge`.
+
 ## Delivery
 
 Done by the next `mr-agent run` pass, in this order, each step idempotent:
@@ -449,8 +494,7 @@ then found the issues below. Fixed so far:
 
 ## Roadmap
 
-- **UI Verifier:** a subagent that builds the app, captures before/after screenshots in a simulator or
-  browser and attaches them to `mr-agent show`. It gathers evidence only; you judge.
+- **UI Verifier, next steps:** Android and web drivers, and before/after screenshots (the iOS driver is above).
 - **Separate macOS user** for the agent, to close the Keychain residual risk.
 - **Approval from GitLab or Slack** instead of the local CLI; webhook triggers; server/CI deployment.
 - A configurable Bash allowlist.

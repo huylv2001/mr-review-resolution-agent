@@ -795,3 +795,57 @@ def test_not_the_owners_mr_is_not_rebased(make_orch):
     needs_rebase(o)
     o.run_once()
     assert rebases(o) == []
+
+# --- ui evidence lifecycle ---
+
+def test_cleanup_closed_forgets_the_evidence_of_a_merged_mr(orch, home):
+    orch.run_once()
+    item = orch.item("d1")
+    d = home / "evidence" / str(item.id) / ("a" * 40)
+    d.mkdir(parents=True)
+    (d / "1.png").write_bytes(b"png")
+    eid = orch.store.evidence_start(item.id, "a" * 40, "ios", 1, 1.0)
+    orch.store.evidence_finish(eid, "ok", str(d), "s", [])
+    orch.gl._mr["state"] = "merged"
+    orch.run_once()
+    assert orch.item("d1").state == State.SKIPPED
+    assert not d.exists() and orch.store.evidence_for_item(item.id) == []
+
+
+def test_each_pass_offers_every_open_mr_to_the_verify_spawner(orch, monkeypatch):
+    seen = []
+    monkeypatch.setattr(scheduler, "maybe_spawn_verify",
+                        lambda store, cfg, project_id, mr_iid, **kw: seen.append((project_id, mr_iid, "now" in kw)))
+    orch.run_once()
+    assert seen == [(1, 7, True)]
+
+
+def test_a_failing_spawner_does_not_stop_the_pass(orch, monkeypatch):
+    def boom(*a, **kw):
+        raise RuntimeError("cannot spawn")
+
+    monkeypatch.setattr(scheduler, "maybe_spawn_verify", boom)
+    orch.run_once()
+    assert orch.item("d1").state == State.AWAITING_APPROVAL
+    assert any(e["kind"] == "error" and "cannot spawn" in e["error"] for e in orch.store.audit_log())
+
+
+def test_a_failing_evidence_purge_does_not_abort_the_pass(orch, monkeypatch):
+    from mr_agent.ui_verify import retention
+
+    orch.run_once()  # d1 reaches AWAITING_APPROVAL
+    item = orch.item("d1")
+    eid = orch.store.evidence_start(item.id, "a" * 40, "ios", 1, 1.0)  # purge only runs when evidence exists
+    orch.store.evidence_finish(eid, "ok", "", "s", [])
+    calls = []
+
+    def boom(*a, **k):
+        calls.append(1)
+        raise RuntimeError("disk on fire")
+
+    monkeypatch.setattr(retention, "purge_expired", boom)
+    orch.gl.add_note("d1", orch.gl._users[2], "Please also keep it short.")
+    orch.run_once()
+    assert calls, "the purge must have been attempted"
+    assert orch.item("d1").state == State.AWAITING_APPROVAL and orch.item("d1").id != item.id  # the pass went on
+    assert any(e["kind"] == "error" and "evidence purge" in e["error"] for e in orch.store.audit_log())

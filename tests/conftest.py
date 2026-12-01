@@ -185,3 +185,32 @@ def orch(make_orch):
 
 def fixture_data() -> dict:
     return json.loads(FIXTURE.read_text())
+
+
+# --- UI verifier test double ---
+
+_PNG_1X1 = bytes.fromhex(
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000002"
+    "000001e221bc330000000049454e44ae426082")
+
+
+class FakeDevice:
+    """Stands in for a simulator: records calls, writes a tiny PNG for each screenshot."""
+
+    def __init__(self, fail_on: str | None = None):
+        self.device_id = "FAKE-UDID"
+        self.fail_on = fail_on
+        self.calls: list[tuple] = []
+
+    def prepare(self, artifact, app_id):
+        from mr_agent.ui_verify.device import DeviceError
+        self.calls.append(("prepare", str(artifact), app_id))
+        if self.fail_on == "prepare":
+            raise DeviceError("prepare failed: boom")
+
+    def screenshot(self, dest):
+        self.calls.append(("screenshot", str(dest)))
+        Path(dest).write_bytes(_PNG_1X1)
+
+    def close(self):
+        self.calls.append(("close",))
