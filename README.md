@@ -126,6 +126,18 @@ With `--fake`, `--remote` is required, setup is never started, nothing is stored
 
 While something waits for you, nothing touches GitLab: the branch, patch and draft reply stay local.
 
+**A typical day.**
+
+1. Leave `mr-agent run` going in a terminal tab. It watches your MRs, plans and implements each review thread, and
+   (with `auto_rebase = true`) keeps idle MRs rebased.
+2. Open a Claude Code session and type `/mr-review` (or run `mr-agent queue`): you get one card per item with the diff,
+   the checks and the draft reply.
+3. Approve what is right: `mr-agent approve 12 13`, or `/mr-review approve 12 13`. Items that change the UI need your
+   eye first (optionally `mr-agent ui-verify <MR>` for screenshots). Use `reply`, `reject`, `retry` or `skip` for the
+   rest.
+4. The next pass of `run` pushes the approved commits, waits for CI and posts the replies.
+5. From time to time run `mr-agent cost` and tune the models and filters in [Keeping costs down](#keeping-costs-down).
+
 | Command | What it does |
 |---|---|
 | `mr-agent queue` | Items awaiting approval or escalated: id, MR, state, category, reason. Items touching UI are flagged `⚠ UI change — needs visual check` |
@@ -139,6 +151,8 @@ While something waits for you, nothing touches GitLab: the branch, patch and dra
 | `mr-agent pause` / `mr-agent resume` | Emergency brake; `resume` also clears a pause set by a usage limit |
 | `mr-agent trust` / `mr-agent trust promote CATEGORY` | See [Trust ladder](#trust-ladder) |
 | `mr-agent audit [--limit N]` | Newest audit entries first (default 50), known secrets redacted |
+| `mr-agent cost [--days N]` | Where the money went: calls, cost and failed-call charges by role and model, the most expensive items, today against the daily limit. See [Keeping costs down](#keeping-costs-down) |
+| `mr-agent ui-verify MR [--item ID] [--project ID] [--purge]` | Optional: build the MR's tip once and photograph the screen of each UI item that waits for approval. Slow and costs money; see [UI verification](#ui-verification-optional) |
 
 Notes:
 
