@@ -75,28 +75,37 @@ class FakeRunner:
     resolve (no `agents` in options) -> the next plan dict; implement -> runs the next edit in the worktree,
     then fires the tester PreToolUse hook (like the real tester dispatch) and returns the verdict.
     tester: "ran" | "skip" (hook never fires) | "modified" (worktree changes after the tester snapshot).
+    delay: seconds to hang in the calls named in `slow` (implement hangs after its edit).
+    fail: call kinds that raise RuntimeError.
     """
 
-    def __init__(self, plans=None, edits=None, verdict=None, cost=0.1, tester="ran", delay=0.0):
+    def __init__(self, plans=None, edits=None, verdict=None, cost=0.1, tester="ran", delay=0.0,
+                 slow=("resolve", "implement"), fail=()):
         self.plans = list(plans or [CODE_PLAN])
         self.edits = list(edits or [write_none_fix])
         self.verdict = verdict or {"reviewer_verdict": "resolves", "reviewer_notes": "looks right"}
-        self.cost, self.tester, self.delay = cost, tester, delay
+        self.cost, self.tester, self.delay, self.slow, self.fail = cost, tester, delay, slow, fail
         self.calls: list[tuple[str, str, object]] = []
 
     @staticmethod
     def _next(seq):
         return seq.pop(0) if len(seq) > 1 else seq[0]
 
-    async def run(self, prompt, options):
-        if self.delay:
+    async def _hang(self, kind):
+        if kind in self.fail:
+            raise RuntimeError(f"{kind} crashed")
+        if self.delay and kind in self.slow:
             await asyncio.sleep(self.delay)
+
+    async def run(self, prompt, options):
         if not options.agents:
             self.calls.append(("resolve", prompt, options))
+            await self._hang("resolve")
             return copy.deepcopy(self._next(self.plans)), self.cost
         self.calls.append(("implement", prompt, options))
         wt = Path(options.cwd)
         self._next(self.edits)(wt)
+        await self._hang("implement")
         if self.tester in ("ran", "modified"):
             hook = options.hooks["PreToolUse"][0].hooks[0]
             await hook({"tool_input": {"subagent_type": "tester_reviewer"}}, None, None)

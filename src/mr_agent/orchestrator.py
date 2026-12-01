@@ -99,13 +99,57 @@ async def _run_item(ctx, mr, project, wt, item, discussion) -> None:
     try:
         await asyncio.wait_for(_advance(ctx, mr, project, wt, item, discussion), timeout=ctx.cfg.thread_timeout_s)
     except TimeoutError:
-        item = ctx.store.get(item.id)
-        if item.state not in WORK_STATES:
-            return
-        if item.state in (State.IMPLEMENTING, State.VALIDATING):
-            wtm.reset_to(wt, item.base_sha)
-        ctx.store.transition(item, State.FAILED, "timeout")
-        ctx.notify(f"mr-agent: !{item.mr_iid} thread {item.discussion_id} timed out")
+        item = _discard_attempt(ctx, wt, item)
+        if item.state in WORK_STATES:
+            ctx.store.transition(item, State.FAILED, "timeout")
+            ctx.notify(f"mr-agent: !{item.mr_iid} thread {item.discussion_id} timed out")
+    except _AgentError as e:
+        err = e.__cause__
+        item = _discard_attempt(ctx, wt, item)
+        ctx.store.audit("error", {"item": item.id, "state": item.state.value,
+                                  "error": delivery.redact(f"{type(err).__name__}: {err}", _safe_secrets(ctx))[:500]})
+        item.attempts += 1
+        if item.attempts > _policy_cfg(ctx.cfg, project).max_retries:
+            ctx.store.transition(item, State.FAILED, f"agent error: {type(err).__name__}")
+            ctx.notify(f"mr-agent: !{item.mr_iid} thread {item.discussion_id} failed: agent error")
+        else:
+            ctx.store.save(item)  # same state: the call is retried next pass
+
+
+def _discard_attempt(ctx, wt, item: WorkItem) -> WorkItem:
+    """Reload the item and drop any half-done edits of an interrupted implementation."""
+    item = ctx.store.get(item.id)
+    if item.state in (State.IMPLEMENTING, State.VALIDATING):
+        wtm.reset_to(wt, item.base_sha)
+    return item
+
+
+def _safe_secrets(ctx) -> list[str]:
+    try:
+        return ctx.secrets()
+    except Exception:
+        return []
+
+
+class _AgentError(Exception):
+    """An agent call raised; the original exception is the __cause__."""
+
+
+async def _agent_call(ctx, call: Callable[[float], Awaitable[tuple]]):
+    """Run one agent call with today's remaining budget and record its cost.
+
+    If the call raises or is cancelled (thread timeout) its real cost is unknown: charge the whole budget it was
+    allowed (max_budget_usd), so the daily limit can never be overrun by failed calls."""
+    budget = _budget(ctx)
+    try:
+        out, cost = await call(budget)
+    except BaseException as e:
+        ctx.store.add_cost(budget)
+        if isinstance(e, Exception):
+            raise _AgentError() from e
+        raise
+    ctx.store.add_cost(cost)
+    return out
 
 
 async def _advance(ctx, mr, project, wt, item: WorkItem, discussion: Discussion | None) -> None:
@@ -148,10 +192,9 @@ def _resume_interrupted(ctx, wt, item: WorkItem) -> None:
 
 
 async def _plan(ctx, mr, wt, item, discussion) -> None:
-    budget = _budget(ctx)
-    plan, cost = await resolve_comment(ctx.runner, mr, discussion, _code_context(wt, discussion), item.guidance,
-                                       ctx.cfg, budget, wt=wt)
-    ctx.store.add_cost(cost)
+    context = _code_context(wt, discussion)
+    plan = await _agent_call(ctx, lambda budget: resolve_comment(
+        ctx.runner, mr, discussion, context, item.guidance, ctx.cfg, budget, wt=wt))
     if plan is None:
         _escalate(ctx, item, "resolution agent returned no plan")
         return
@@ -176,9 +219,8 @@ def _reply_only(ctx, project, wt, item) -> None:
 
 
 async def _implement_and_validate(ctx, project, wt, item, discussion) -> None:
-    budget = _budget(ctx)
-    out, cost = await implement(ctx.runner, wt, item.plan, render_comment(discussion), ctx.cfg, budget)
-    ctx.store.add_cost(cost)
+    out = await _agent_call(ctx, lambda budget: implement(
+        ctx.runner, wt, item.plan, render_comment(discussion), ctx.cfg, budget))
     ctx.store.transition(item, State.VALIDATING, "implemented")
     checks = run_checks(wt, project, ctx.cfg.thread_timeout_s)
     report = build_report(wt, item.base_sha, item.plan, out or {}, checks, ctx.cfg)
@@ -279,7 +321,7 @@ def _deliver(ctx, mr, wt: Path | None, item: WorkItem) -> None:
                                      token_provider=ctx.token_provider)
         if item.state == before:
             return
-        if item.state in (State.ESCALATED, State.AWAITING_APPROVAL):
+        if item.state in (State.ESCALATED, State.AWAITING_APPROVAL, State.TRIAGED, State.SKIPPED):
             ctx.notify(f"mr-agent: !{item.mr_iid} thread {item.discussion_id} needs you: {item.state.value}")
 
 
@@ -288,7 +330,15 @@ def _waits_for_earlier_commit(ctx, wt, item: WorkItem) -> bool:
     if item.state != State.APPROVED or item.approved_sha is None:
         return False
     remote = ctx.gl.get_mr(item.project_id, item.mr_iid).sha
-    return remote != item.base_sha and wtm.is_ancestor(wt, remote, item.base_sha)
+    if remote == item.base_sha or not wtm.is_ancestor(wt, remote, item.base_sha):
+        return False
+    seen = any(e["kind"] == "waiting_for_earlier_commit" and e["item"] == item.id and e["blocked_by"] == item.base_sha
+               for e in ctx.store.audit_log())
+    if not seen:
+        ctx.store.audit("waiting_for_earlier_commit", {"item": item.id, "blocked_by": item.base_sha})
+        ctx.notify(f"mr-agent: !{item.mr_iid} thread {item.discussion_id} waits for the commit below it "
+                   f"({item.base_sha[:8]}) to be delivered")
+    return True
 
 
 def _revert_candidates(ctx, items: list[WorkItem]) -> list[WorkItem]:

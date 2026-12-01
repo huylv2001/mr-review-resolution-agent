@@ -173,6 +173,8 @@ def deliver_step(gl: GitLabClient, store: Store, item: WorkItem, cfg: Config, wt
                 raise ValueError("pushing an approved commit needs the worktree")
             return _push_step(gl, store, item, cfg, wt, secrets)
         if item.state == State.DELIVERED:
+            if item.approved_sha is None:  # reply-only: DELIVERED is set only after reply and resolve, no CI
+                return store.transition(item, State.DONE, "delivered")
             return store.transition(item, State.AWAITING_CI, "awaiting_ci")
         return _ci_step(gl, store, item, cfg, now, secrets)
     except (AuthError, InvalidTransition):

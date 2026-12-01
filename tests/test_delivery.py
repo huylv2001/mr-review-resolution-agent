@@ -631,3 +631,15 @@ def test_ci_step_works_without_worktree(env):
     env.gl.set_pipeline(env.item.approved_sha, "success")
     env.item = delivery.deliver_step(env.gl, env.store, env.item, env.cfg, None, None, token_provider=provider)
     assert env.item.state == State.DONE
+
+
+def test_reply_only_resumed_in_delivered_goes_done_without_ci(env):
+    make_question(env)
+    env.approve()
+    env.item.state = State.DELIVERED  # crash between the DELIVERED and DONE transitions
+    env.store.save(env.item)
+    assert env.step().state == State.DONE
+    assert env.gl.calls == [] and env.kinds("push") == []
+    row = env.store.conn.execute("SELECT ci_green_first_try FROM trust_evidence WHERE item_id=?",
+                                 (env.item.id,)).fetchone()
+    assert row["ci_green_first_try"] is None

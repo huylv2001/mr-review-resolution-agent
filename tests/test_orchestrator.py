@@ -7,6 +7,7 @@ import pytest
 from conftest import CODE_PLAN, NONE_FIX, TOKEN, FakeRunner, fixture_data, write_none_fix
 
 from mr_agent import delivery, orchestrator, scheduler, trust, worktree as wtm
+from mr_agent.config import Limits
 from mr_agent.gitlab.base import AuthError
 from mr_agent.models import Category, State
 
@@ -382,3 +383,91 @@ def test_notify_macos_uses_osascript_and_ignores_failures(monkeypatch):
 
     monkeypatch.setattr(scheduler.subprocess, "run", fail)
     scheduler.notify_macos("x")  # does not raise
+
+
+# --- fix round 1 ---
+
+ORIGINAL = "def add(a, b):\n    return a + b\n"
+
+
+def test_timeout_during_implement_charges_budget_and_resets_worktree(make_orch):
+    o = make_orch(runner=FakeRunner(delay=30, slow=("implement",)), thread_timeout_s=2)
+    o.run_once()
+    item = o.item("d1")
+    assert item.state == State.FAILED and o.reasons(item.id)[-1] == "timeout"
+    budget = o.runner.calls[1][2].max_budget_usd
+    assert o.store.cost_today() == pytest.approx(0.1 + budget)  # resolve cost + the whole implement budget
+    assert o.wt_head() == o.base and (o.wt / "calc.py").read_text() == ORIGINAL
+
+
+def test_raising_resolve_charges_budget(make_orch):
+    o = make_orch(runner=FakeRunner(fail=("resolve",)), limits=Limits(usd_per_day=50.0))
+    o.run_once()
+    assert o.store.cost_today() == pytest.approx(50.0)
+    assert o.item("d1").attempts == 1 and o.item("d1").state == State.TRIAGED
+    err = o.audit("error")[-1]
+    assert err["item"] == o.item("d1").id and "RuntimeError: resolve crashed" in err["error"]
+
+
+def test_agent_error_retries_then_fails(make_orch):
+    o = make_orch(runner=FakeRunner(fail=("implement",)))
+    charged = []
+    for _ in range(o.cfg.policy.max_retries + 1):
+        o.store.conn.execute("DELETE FROM cost")  # a new day each pass, so the budget allows another call
+        o.store.conn.execute("DELETE FROM flags")
+        o.run_once()
+        charged.append(o.store.cost_today())
+        assert o.wt_head() == o.base and (o.wt / "calc.py").read_text() == ORIGINAL
+    item = o.item("d1")
+    assert item.state == State.FAILED and o.reasons(item.id)[-1] == "agent error: RuntimeError"
+    assert o.runner.kinds().count("implement") == o.cfg.policy.max_retries + 1
+    assert charged[0] == pytest.approx(20.0) and all(c > 0 for c in charged)
+    assert any("agent error" in n for n in o.notes)
+
+
+def test_resume_with_foreign_head_replans(orch):
+    orch.run_once()
+    item = orch.item("d1")
+    git(orch.wt, "reset", "-q", "--hard", orch.base)
+    (orch.wt / "other.txt").write_text("someone's local work\n")
+    other = wtm.commit(orch.wt, "unrelated")
+    item.state, item.base_sha, item.commit_sha = State.IMPLEMENTING, orch.base, None
+    orch.store.save(item)
+    orch.run_once()
+    item = orch.item("d1")
+    assert "base_moved" in orch.reasons(item.id)
+    assert item.state == State.AWAITING_APPROVAL and item.base_sha == other
+
+
+def test_revert_window_boundary(orch):
+    item = deliver_d1(orch)
+    done_ts = next(e["ts"] for e in orch.audit("transition") if e["item"] == item.id and e["to"] == "DONE")
+    orch.ctx.now = lambda: done_ts + orchestrator.REVERT_WINDOW_S
+    assert [i.id for i in orchestrator._revert_candidates(orch.ctx, [item])] == [item.id]
+    orch.ctx.now = lambda: done_ts + orchestrator.REVERT_WINDOW_S + 1
+    assert orchestrator._revert_candidates(orch.ctx, [item]) == []
+
+
+def test_blocked_stacked_item_audits_and_notifies_once(make_orch):
+    data = fixture_data()
+    data["discussions"].append({"id": "d5", "resolvable": True, "resolved": False, "path": "calc.py", "line": 1,
+                                "notes": [{"id": 106, "author_id": 2, "body": "Add sub().",
+                                           "created_at": "2026-12-01T09:20:00Z"}]})
+    o = make_orch(data=data, runner=FakeRunner(edits=[write_none_fix, add_sub]))
+    o.run_once()
+    delivery.approve(o.store, o.item("d5"), None, o.wt)
+    o.run_once()
+    o.run_once()
+    waits = o.audit("waiting_for_earlier_commit")
+    assert len(waits) == 1 and waits[0]["blocked_by"] == o.item("d1").commit_sha
+    assert len([n for n in o.notes if "waits for" in n]) == 1
+
+
+@pytest.mark.parametrize("to", [State.TRIAGED, State.SKIPPED])
+def test_deliver_notifies_on_triaged_and_skipped(orch, monkeypatch, to):
+    orch.run_once()
+    item = delivery.approve(orch.store, orch.item("d1"), None, orch.wt)
+    monkeypatch.setattr(orchestrator.delivery, "deliver_step",
+                        lambda gl, store, it, *a, **kw: store.transition(it, to, "remote_moved"))
+    orchestrator._deliver(orch.ctx, None, orch.wt, item)
+    assert any(to.value in n for n in orch.notes)
