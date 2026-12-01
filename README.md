@@ -163,6 +163,18 @@ Notes:
   All output of `show`, `queue` and `audit` has ANSI escapes and control characters stripped and known
   secrets (the GitLab token, model credentials) redacted.
 
+### Use it from Claude Code
+
+`.claude/skills/mr-review/` adds a `/mr-review` command to Claude Code sessions opened in this repo. It lists the
+queue, summarizes every item (diff, checks, draft reply) with a recommendation, and runs `approve`, `reject`,
+`skip`, ... only when you name the action and the item. To use it in every project, link it once:
+
+```bash
+ln -s "$PWD/.claude/skills/mr-review" ~/.claude/skills/mr-review
+```
+
+`mr-agent run` (the poller) and anything that opens `$EDITOR` still run in a normal terminal.
+
 ## Delivery
 
 Done by the next `mr-agent run` pass, in this order, each step idempotent:
@@ -387,16 +399,14 @@ then found the issues below. Fixed so far:
   are announced; reply-only items (`answer_question`) now count as CI-green so they can be promoted.
 - **I5** setup requires at least one project, and `run` warns when none is configured.
 - **I6** `~` in `local_path` is expanded.
+- **Polish** merged or closed MRs: unfinished items are skipped and the worktree removed; only trusted
+  reviewers' notes reach the agents; an edited reply is checked (mentions, deadline promises, secrets) when
+  you approve; `show` renders the exact commit diff; notifications are echoed to the terminal.
 - **I7** new `owner_username` setting (asked during setup when the token belongs to a bot): MR ownership
   uses that user while the token's user stays "you" for filtering the agent's own notes.
 
 **Not done yet** (do not rely on these behaviours):
 
-- **Minor polish from the final review:** remove the unused `drop_commit`; clean up worktrees and skip
-  items when an MR is merged or closed; make `show` render the exact approved commit diff; pass only
-  trusted reviewers' notes to the Resolution Agent; validate an edited reply before accepting it; add
-  `.gitlab/**`, `Makefile`, `Dockerfile*`, `conftest.py`, `pyproject.toml` and Gradle settings to
-  `sensitive_globs`; echo notifications in the terminal.
 - **Scoped re-review** of the fixes above has not run yet.
 - **Live run.** The agent has never been run against real GitLab or a real Claude model. That run must
   confirm that the SDK sandbox (`filesystem.allowWrite`, network deny), the tester `PreToolUse` hook and the
