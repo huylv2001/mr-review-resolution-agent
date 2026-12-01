@@ -24,8 +24,8 @@ def _path(mr: MergeRequest, home: Path) -> Path:
     return home / "worktrees" / f"{mr.project_id}-{mr.iid}"
 
 
-class WorktreeDiverged(Exception):
-    """The MR's branch has local work that conflicts with origin; a human must resolve it."""
+class NothingToCommit(Exception):
+    """The worktree has no change against the item's base_sha."""
 
 
 def is_ancestor(cwd: Path | str, a: str, b: str) -> bool:
@@ -35,8 +35,9 @@ def is_ancestor(cwd: Path | str, a: str, b: str) -> bool:
 def ensure_worktree(project: ProjectConfig, mr: MergeRequest, home: Path) -> Path:
     """Fetch the source branch and return a clean worktree for the MR, creating or syncing it.
 
-    Unpushed agent commits are kept; uncommitted leftovers from a crashed run are discarded;
-    a branch that diverged from origin raises WorktreeDiverged.
+    Uncommitted leftovers from a crashed run are discarded and HEAD fast-forwards to origin when it can.
+    Otherwise HEAD is left alone: stack.reconcile_stack decides which local commits survive. A missing worktree
+    is recreated at origin (reconciliation restores the live items' commits from the object store).
     """
     clone, branch, remote = project.local_path, _branch(mr), f"origin/{mr.source_branch}"
     wt = _path(mr, home)
@@ -48,14 +49,9 @@ def ensure_worktree(project: ProjectConfig, mr: MergeRequest, home: Path) -> Pat
         _git(wt, "fetch", "origin", mr.source_branch)
         if is_ancestor(wt, "HEAD", remote):
             _git(wt, "merge", "--ff-only", remote)
-        elif not is_ancestor(wt, remote, "HEAD"):
-            raise WorktreeDiverged(f"{branch} diverged from {remote}")
         return wt
     _git(clone, "worktree", "prune")
     _git(clone, "fetch", "origin", mr.source_branch)
-    if _git(clone, "rev-parse", "--verify", "-q", f"refs/heads/{branch}", check=False).returncode == 0:
-        if _git(clone, "rev-list", "--count", f"{remote}..{branch}").stdout.strip() != "0":
-            raise WorktreeDiverged(f"{branch} has unpushed commits and its worktree is missing")
     wt.parent.mkdir(parents=True, exist_ok=True)
     _git(clone, "worktree", "add", "--track", "-B", branch, str(wt), remote)
     return wt
@@ -94,14 +90,36 @@ def diff_range(wt: Path, base: str, sha: str) -> str:
     return _git(wt, *opts, base, sha).stdout
 
 
-def commit(wt: Path, message: str) -> str:
+def commit(wt: Path, message: str, base_sha: str | None = None) -> str:
+    """Commit every change in the worktree as ONE commit whose parent is base_sha (default: HEAD).
+
+    `reset --soft base_sha` first folds in any commit made on top of base (e.g. by the agent), so the item commit
+    always has parent base_sha and contains everything since it. Raises NothingToCommit if there is no change."""
+    if base_sha is not None:
+        _git(wt, "reset", "--soft", base_sha)
     _git(wt, "add", "-A")
+    if _git(wt, "diff", "--cached", "--quiet", check=False).returncode == 0:
+        raise NothingToCommit(f"no change since {base_sha or 'HEAD'}")
     _git(wt, "commit", "-m", message)
-    return _git(wt, "rev-parse", "HEAD").stdout.strip()
+    return head(wt)
 
 
 def head(wt: Path) -> str:
-    return _git(wt, "rev-parse", "HEAD").stdout.strip()
+    return rev_parse(wt, "HEAD")
+
+
+def rev_parse(wt: Path, ref: str) -> str:
+    return _git(wt, "rev-parse", "--verify", f"{ref}^{{commit}}").stdout.strip()
+
+
+def parents(wt: Path, sha: str) -> list[str] | None:
+    """Parent shas of commit sha, or None if it does not exist."""
+    r = _git(wt, "show", "-s", "--format=%P", f"{sha}^{{commit}}", check=False)
+    return r.stdout.split() if r.returncode == 0 else None
+
+
+def rev_list(wt: Path, rng: str) -> list[str]:
+    return _git(wt, "rev-list", rng).stdout.split()
 
 
 def reset_to(wt: Path, sha: str) -> None:
@@ -110,28 +128,18 @@ def reset_to(wt: Path, sha: str) -> None:
     _git(wt, "clean", "-fd")
 
 
-def parents_and_message(wt: Path, sha: str) -> tuple[list[str], str]:
-    out = _git(wt, "show", "-s", "--format=%P%n%B", sha).stdout
-    parents, _, message = out.partition("\n")
-    return parents.split(), message
-
-
-def drop_commit(wt: Path, sha: str) -> bool:
-    """Remove one commit from the branch history. Aborts and returns False on conflict."""
-    r = _git(wt, "rebase", "--onto", f"{sha}^", sha, check=False)
-    if r.returncode == 0:
-        return True
-    _git(wt, "rebase", "--abort", check=False)
-    return False
-
-
 def is_reverted(wt: Path, sha: str, branch: str) -> bool:
-    """True if sha is gone from origin/<branch> or a later commit reverts it."""
+    """True only if origin/<branch> has an explicit "This reverts commit <sha>" commit, or sha is unreachable from
+    it AND `git cherry` shows its patch absent. A sha that vanished in a rebase/amend with its patch still present,
+    or an unknown sha, is not a revert."""
+    remote = f"origin/{branch}"
     _git(wt, "fetch", "origin", branch)
-    if _git(wt, "merge-base", "--is-ancestor", sha, f"origin/{branch}", check=False).returncode != 0:
+    if _git(wt, "log", remote, "--grep", f"This reverts commit {sha}", "--format=%H").stdout.strip():
         return True
-    log = _git(wt, "log", f"origin/{branch}", "--grep", f"This reverts commit {sha}", "--format=%H")
-    return bool(log.stdout.strip())
+    if is_ancestor(wt, sha, remote):
+        return False
+    r = _git(wt, "cherry", remote, sha, check=False)
+    return r.returncode == 0 and f"+ {sha}" in r.stdout.splitlines()
 
 
 UNFINGERPRINTABLE = "unfingerprintable:"

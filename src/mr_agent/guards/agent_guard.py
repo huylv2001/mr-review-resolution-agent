@@ -48,8 +48,9 @@ ALLOWED_PROGRAMS = {
     "cargo", "swift", "xcodebuild", "python", "python3", "cd",
 }
 ENV_ALLOWED = {"CI", "NODE_ENV", "TZ", "LANG", "LC_ALL", "RUST_BACKTRACE", "FORCE_COLOR", "NO_COLOR", "DEBUG"}
+# No commit/stash: mr-agent makes the item's single commit itself (R20); history-changing commands stay out.
 GIT_ALLOWED = {
-    "status", "diff", "log", "show", "add", "commit", "rm", "mv", "restore", "stash",
+    "status", "diff", "log", "show", "add", "rm", "mv", "restore",
     "ls-files", "rev-parse", "blame",
 }
 _JS_RUNNERS = {"npm", "yarn", "pnpm"}
@@ -279,11 +280,6 @@ def _check_git(args: list[str]) -> None:
             for a in rest
         )
 
-    if sub == "commit":
-        if not (flags("m", "F") or any(a.startswith(("--message", "--file")) for a in rest)):
-            raise _Deny("git commit needs -m or -F")
-        if flags("e") or any(a in ("--amend", "--edit") for a in rest):
-            raise _Deny("git commit editor/amend is not allowed")
     if sub == "add" and (flags("e", "p", "i") or any(
             a in ("--edit", "--patch", "--interactive") for a in rest)):
         raise _Deny("interactive git add is not allowed")
@@ -333,17 +329,7 @@ def _check_segment(words: list[str], bases: list[Path], root: Path) -> list[Path
         return new_bases
     if base in ("echo", "printf"):
         return bases
-    git_commit = base == "git" and next((a for a in args if not a.startswith("-")), None) == "commit"
-    skip_next = False
     for a in args:
-        if skip_next:
-            skip_next = False
-            continue
-        if git_commit and (a in ("-m", "--message") or re.fullmatch(r"-[A-Za-z]*m", a)):
-            skip_next = True
-            continue
-        if git_commit and a.startswith(("-m", "--message=")):
-            continue
         bundle = _short_bundle(a)
         if bundle is not None and any(s in bundle for s in ("/", "..", "~", "'", '"')):
             raise _Deny(f"option bundle with an attached path or quote is not allowed: {a!r}")

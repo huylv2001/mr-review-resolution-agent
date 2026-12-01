@@ -217,34 +217,6 @@ def test_reject_drops_commit_and_demotes(ready):
     assert any(e.get("note") == "wrong approach" for e in orch.audit("reject"))
 
 
-def test_reject_resets_stack_and_retriages_later_items(home, monkeypatch):
-    store, first = new_item(home, kind="code_change", commit_sha="c" * 40, discussion="a")
-    _, later = new_item(home, kind="code_change", commit_sha="d" * 40, discussion="b")
-    _, pushed = new_item(home, state=State.AWAITING_CI, kind="code_change", discussion="p", commit_sha="f" * 40)
-    _, esc_commit = new_item(home, state=State.ESCALATED, kind="code_change", discussion="e1", commit_sha="1" * 40)
-    _, esc_plain = new_item(home, state=State.ESCALATED, kind="unclear", discussion="e2")
-    _, done = new_item(home, state=State.DONE, discussion="c", commit_sha="e" * 40)
-    later.approved_sha, later.base_sha = "d" * 40, "c" * 40
-    store.save(later)
-    (home / "worktrees" / "1-7").mkdir(parents=True)
-    resets = []
-    monkeypatch.setattr(cli.wtm, "is_ancestor", lambda wt, a, b: True)
-    monkeypatch.setattr(cli.wtm, "reset_to", lambda wt, sha: resets.append(sha))
-    monkeypatch.setattr(cli.wtm, "drop_commit", lambda *a: pytest.fail("drop_commit must not be used"))
-    r = invoke("reject", str(first.id))
-    assert r.exit_code == 0, r.output
-    assert resets == ["b" * 40]  # first.base_sha
-    assert store.get(first.id).state == State.REJECTED
-    for i in (later, esc_commit):
-        got = store.get(i.id)
-        assert (got.state, got.commit_sha, got.approved_sha, got.base_sha) == (State.TRIAGED, None, None, "")
-    assert [e["reason"] for e in store.audit_log() if e["kind"] == "transition" and e["item"] == later.id][-1] \
-        == "stack_reset"
-    for i, st in ((pushed, State.AWAITING_CI), (esc_plain, State.ESCALATED), (done, State.DONE)):
-        assert store.get(i.id).state == st
-    assert store.get(pushed.id).commit_sha == "f" * 40
-
-
 @pytest.fixture
 def stacked(make_orch):
     """Two trusted threads on one MR; both implemented, A's commit under B's."""
@@ -280,6 +252,64 @@ def test_skip_and_retry_reset_the_stack_too(stacked):
     o, a, b = stacked
     assert invoke("retry", str(a.id), "--guidance", "again").exit_code == 0
     assert o.wt_head() == a.base_sha and o.store.get(b.id).state == State.TRIAGED
+
+
+def test_reject_retriages_later_items_and_leaves_others(stacked):
+    o, a, b = stacked
+    store = o.store
+    _, pushed = new_item(o.home, state=State.AWAITING_CI, kind="code_change", discussion="p", commit_sha=o.base)
+    _, esc_plain = new_item(o.home, state=State.ESCALATED, kind="unclear", discussion="e2")
+    _, done = new_item(o.home, state=State.DONE, discussion="c", commit_sha="e" * 40)
+    r = invoke("reject", str(a.id))
+    assert r.exit_code == 0, r.output
+    assert store.get(a.id).state == State.REJECTED and o.wt_head() == a.base_sha
+    got = store.get(b.id)
+    assert (got.state, got.commit_sha, got.approved_sha, got.base_sha) == (State.TRIAGED, None, None, "")
+    assert o.reasons(b.id)[-1] == "stack_reset"
+    for i, st in ((pushed, State.AWAITING_CI), (esc_plain, State.ESCALATED), (done, State.DONE)):
+        assert store.get(i.id).state == st
+    assert store.get(pushed.id).commit_sha == o.base
+
+
+def test_reject_later_item_keeps_the_earlier_one(stacked):
+    o, a, b = stacked
+    assert invoke("reject", str(b.id)).exit_code == 0
+    assert o.wt_head() == a.commit_sha and o.store.get(a.id).state == State.AWAITING_APPROVAL
+
+
+def test_skip_of_pushed_escalated_item_keeps_the_stack(stacked):
+    """I1: a pushed commit is never 'discarded', whatever the item's state."""
+    from mr_agent import delivery
+    o, a, b = stacked
+    delivery.approve(o.store, a, None, o.wt)
+    o.gl.set_pipeline(a.commit_sha, "failed")
+    o.run_once()
+    a = o.store.get(a.id)
+    assert a.state == State.ESCALATED and o.remote_head() == a.commit_sha
+    assert invoke("skip", str(a.id)).exit_code == 0
+    assert o.store.get(a.id).state == State.SKIPPED
+    b = o.store.get(b.id)
+    assert b.state == State.AWAITING_APPROVAL and o.wt_head() == b.commit_sha
+
+
+def test_reply_on_code_item_drops_its_commit(ready, monkeypatch):
+    orch, item = ready
+    monkeypatch.setattr(click, "edit", lambda text=None, **kw: "Not changing this, it is intended.")
+    r = invoke("reply", str(item.id))
+    assert r.exit_code == 0, r.output
+    got = orch.store.get(item.id)
+    assert got.state == State.APPROVED and got.approved_sha is None and got.commit_sha is None
+    assert orch.wt_head() == orch.base
+    orch.run_once()  # reconciliation must not bring the dropped commit back
+    assert orch.wt_head() == orch.base and orch.store.get(item.id).state == State.DONE
+
+
+def test_reject_with_invalid_move_keeps_the_commit(ready):
+    orch, item = ready
+    item.state = State.ESCALATED
+    orch.store.save(item)
+    assert invoke("reject", str(item.id)).exit_code == 1
+    assert orch.wt_head() == item.commit_sha
 
 
 def test_reject_refuses_escalated_item(home):

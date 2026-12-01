@@ -68,39 +68,123 @@ def test_reopened_thread_marks_and_demotes(orch):
     assert orch.item("d1").id != item.id  # a new round was started
 
 
-# --- carry 3: diverged worktree ---
+# --- R20: stack reconciliation replaces divergence escalation ---
 
-def test_worktree_diverged_escalates(orch, monkeypatch):
-    def boom(*a, **kw):
-        raise wtm.WorktreeDiverged("mr-agent/1-7 diverged from origin/feature/x")
+def rev(o):
+    return o.gl._users[2]
 
-    monkeypatch.setattr(orchestrator.wtm, "ensure_worktree", boom)
+
+def add_discussion(o, did, body, note_id):
+    from mr_agent.models import Discussion, Note
+    o.gl._discussions.append(Discussion(did, True, False, [Note(note_id, rev(o), body, "2026-12-01T10:00:00Z")],
+                                        "calc.py", 1))
+
+
+def finish(o, item):
+    """Approve item, let CI pass and deliver it."""
+    item = delivery.approve(o.store, o.store.get(item.id), None, o.wt)
+    if item.commit_sha:
+        o.gl.set_pipeline(item.commit_sha, "success")
+    o.run_once()
+    return o.store.get(item.id)
+
+
+def test_followup_note_while_awaiting_approval_delivers(orch):
+    """C2: the superseded item's orphan commit must not become the base of the new round."""
+    orch.run_once()
+    first = orch.item("d1")
+    assert first.state == State.AWAITING_APPROVAL and orch.wt_head() == first.commit_sha
+    orch.gl.add_note("d1", rev(orch), "Please also keep it short.")
+    orch.run_once()
+    assert orch.store.get(first.id).state == State.SKIPPED
+    new = orch.item("d1")
+    assert new.id != first.id and new.state == State.AWAITING_APPROVAL
+    assert new.base_sha == orch.base and git(orch.wt, "rev-parse", f"{new.commit_sha}^") == orch.base
+    assert orch.audit("stack_reconciled")
+    assert finish(orch, new).state == State.DONE and orch.remote_head() == new.commit_sha
+
+
+def committing_fix(wt):
+    write_none_fix(wt)
+    subprocess.run(["git", "add", "-A"], cwd=wt, check=True)
+    subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@e", "commit", "-qm", "agent"], cwd=wt, check=True)
+
+
+def test_agent_commit_is_folded_into_the_item_commit(make_orch):
+    """C3: even if a commit appears in the worktree, the item commit sits on base_sha and delivers."""
+    o = make_orch(runner=FakeRunner(edits=[committing_fix]))
+    o.run_once()
+    item = o.item("d1")
+    assert item.state == State.AWAITING_APPROVAL
+    assert git(o.wt, "rev-parse", f"{item.commit_sha}^") == o.base
+    assert f"mr-agent-item: {item.id}" in git(o.wt, "show", "-s", "--format=%B", item.commit_sha)
+    assert finish(o, item).state == State.DONE and o.remote_head() == item.commit_sha
+
+
+def test_force_push_after_done_reconciles_without_escalation(make_orch):
+    """C4: upstream rewrote history; the next item works on the new origin and nothing is called reverted."""
+    o = make_orch(runner=FakeRunner(edits=[write_none_fix, add_sub]))
+    done = deliver_d1(o)
+    git(o.clone, "fetch", "-q", "origin")
+    git(o.clone, "checkout", "-q", "-B", "feature/x", "origin/feature/x")
+    git(o.clone, "commit", "-q", "--amend", "-m", "reworded by a human")
+    git(o.clone, "push", "-q", "--force", "origin", "feature/x")
+    rewritten = o.remote_head()
+    add_discussion(o, "d6", "Add sub().", 300)
+    o.run_once()
+    item = o.item("d6")
+    assert item.state == State.AWAITING_APPROVAL and item.base_sha == rewritten
+    assert not any("diverged" in r for r in o.reasons(item.id))
+    assert o.audit("reverted") == [] and evidence(o.store, done.id)["reverted"] is None
+    assert finish(o, item).state == State.DONE and o.remote_head() == item.commit_sha
+
+
+def test_missing_worktree_is_rebuilt_with_its_stack(orch):
+    import shutil
+    orch.run_once()
+    a = orch.item("d1")
+    shutil.rmtree(orch.wt)
+    orch.run_once()
+    assert orch.item("d1").state == State.AWAITING_APPROVAL and orch.wt_head() == a.commit_sha
+
+
+def test_reconcile_retriages_items_above_a_broken_link(make_orch):
+    data = fixture_data()
+    data["discussions"][1]["notes"][0]["author_id"] = 2
+    o = make_orch(data=data, runner=FakeRunner(edits=[write_none_fix, add_sub]))
+    o.run_once()
+    a, b = o.item("d1"), o.item("d2")
+    assert b.base_sha == a.commit_sha
+    a.state = State.SKIPPED  # e.g. resolved by a human: its commit is no longer owned by a live item
+    o.store.save(a)
+    from mr_agent import stack
+    stack.reconcile_stack(o.store, o.gl.get_mr(1, 7), o.wt)
+    b = o.store.get(b.id)
+    assert (b.state, b.commit_sha, b.base_sha) == (State.TRIAGED, None, "")
+    assert o.reasons(b.id)[-1] == "stack_reset" and o.wt_head() == o.base
+    assert o.audit("stack_reconciled")[-1]["retriaged"] == [b.id]
+
+
+def test_reconcile_is_a_no_op_on_a_valid_stack(make_orch):
+    data = fixture_data()
+    data["discussions"][1]["notes"][0]["author_id"] = 2
+    o = make_orch(data=data, runner=FakeRunner(edits=[write_none_fix, add_sub]))
+    o.run_once()
+    head = o.wt_head()
+    from mr_agent import stack
+    stack.reconcile_stack(o.store, o.gl.get_mr(1, 7), o.wt)
+    assert o.wt_head() == head and o.audit("stack_reconciled") == []
+    assert o.item("d1").state == o.item("d2").state == State.AWAITING_APPROVAL
+
+
+def test_empty_commit_escalates_instead_of_crashing(orch, monkeypatch):
+    def nothing(*a, **kw):
+        raise wtm.NothingToCommit()
+
+    monkeypatch.setattr(orchestrator.wtm, "commit", nothing)
     orch.run_once()
     item = orch.item("d1")
-    assert item.state == State.ESCALATED
-    assert orch.reasons(item.id)[-1].startswith("worktree diverged: ")
-    assert orch.runner.calls == []
-
-
-def test_diverged_worktree_keeps_pushed_items_on_ci_and_escalates_unpushed(orch, monkeypatch):
-    orch.run_once()
-    a = delivery.approve(orch.store, orch.item("d1"), None, orch.wt)
-    orch.run_once()
-    assert orch.item("d1").state == State.AWAITING_CI and orch.remote_head() == a.commit_sha
-    b = orch.store.upsert_item(1, 7, "d9", 200, base_sha=a.commit_sha)
-    b.state, b.plan = State.PLANNED, a.plan
-    orch.store.save(b)
-
-    def boom(*args, **kw):
-        raise wtm.WorktreeDiverged("mr-agent/1-7 diverged from origin/feature/x")
-
-    monkeypatch.setattr(orchestrator.wtm, "ensure_worktree", boom)
-    orch.gl.set_pipeline(a.commit_sha, "success")
-    orch.run_once()
-    assert orch.item("d1").state == State.DONE
-    assert [c[0] for c in orch.gl.calls] == ["reply", "resolve"]
-    assert orch.item("d9").state == State.ESCALATED
-    assert orch.reasons(b.id)[-1].startswith("worktree diverged: ")
+    assert item.state == State.ESCALATED and "empty diff" in orch.reasons(item.id)[-1]
 
 
 # --- carry 4: resolution call ---
@@ -425,7 +509,7 @@ def test_agent_error_retries_then_fails(make_orch):
     assert any("agent error" in n for n in o.notes)
 
 
-def test_resume_with_foreign_head_replans(orch):
+def test_resume_with_foreign_head_reimplements_on_base(orch):
     orch.run_once()
     item = orch.item("d1")
     git(orch.wt, "reset", "-q", "--hard", orch.base)
@@ -435,8 +519,26 @@ def test_resume_with_foreign_head_replans(orch):
     orch.store.save(item)
     orch.run_once()
     item = orch.item("d1")
-    assert "base_moved" in orch.reasons(item.id)
-    assert item.state == State.AWAITING_APPROVAL and item.base_sha == other
+    assert "base_moved" not in orch.reasons(item.id)
+    assert item.state == State.AWAITING_APPROVAL and item.base_sha == orch.base
+    assert not wtm.is_ancestor(orch.wt, other, "HEAD")
+    assert orch.runner.kinds() == ["resolve", "implement", "implement"]  # not planned again
+
+
+def test_resume_drops_commits_above_base_without_replanning(orch, monkeypatch):
+    """HEAD descends from base_sha but holds no live item commit: reset to base and implement again."""
+    orch.run_once()
+    item = orch.item("d1")
+    git(orch.wt, "reset", "-q", "--hard", orch.base)
+    (orch.wt / "junk.txt").write_text("x\n")
+    junk = wtm.commit(orch.wt, "junk")
+    item.state, item.base_sha, item.commit_sha = State.VALIDATING, orch.base, None
+    orch.store.save(item)
+    monkeypatch.setattr(orchestrator.stack, "reconcile_stack", lambda *a: None)  # exercise the resume path alone
+    orch.run_once()
+    item = orch.item("d1")
+    assert item.state == State.AWAITING_APPROVAL and item.base_sha == orch.base
+    assert "base_moved" not in orch.reasons(item.id) and not wtm.is_ancestor(orch.wt, junk, "HEAD")
 
 
 def test_revert_window_boundary(orch):

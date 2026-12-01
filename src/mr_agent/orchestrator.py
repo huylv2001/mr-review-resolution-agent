@@ -1,7 +1,8 @@
 """Orchestrator (spec §5.2, §5.9): drives one MR's work items through the state machine.
 
 One worktree per MR; threads are processed sequentially by item id, each code change as one stacked commit
-whose base_sha is the worktree HEAD when the item starts implementing. Nothing here talks to GitLab on the
+whose base_sha is the worktree HEAD when the item starts implementing. stack.reconcile_stack brings the worktree
+in line with the live items' commits at the start of every pass. Nothing here talks to GitLab on the
 user's behalf: approved items are handed to delivery.deliver_step.
 """
 from __future__ import annotations
@@ -11,7 +12,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from mr_agent import config, credentials, delivery, policy, trust, worktree as wtm
+from mr_agent import config, credentials, delivery, policy, stack, trust, worktree as wtm
 from mr_agent.agents.poteto import implement
 from mr_agent.agents.resolution import render_comment, resolve_comment
 from mr_agent.agents.runner import AgentRunner
@@ -24,7 +25,7 @@ from mr_agent.store import Store
 from mr_agent.validation import ValidationSandboxUnavailable, build_report, run_checks
 
 WORK_STATES = {State.NEW, State.TRIAGED, State.PLANNED, State.IMPLEMENTING, State.VALIDATING}
-PUSHED_STATES = {State.DELIVERED, State.AWAITING_CI}  # CI follow-up, reply and resolve need no worktree
+PUSHED_STATES = stack.PUSHED_STATES
 DELIVERY_STATES = {State.APPROVED} | PUSHED_STATES
 CONTEXT_LINES = 20
 REVERT_WINDOW_S = 14 * 86400
@@ -69,16 +70,8 @@ async def process_mr(ctx: Context, mr: MergeRequest) -> None:
     reverts = _revert_candidates(ctx, mine)
     if not active and not reverts:
         return
-    try:
-        wt = wtm.ensure_worktree(project, mr, ctx.home or config.home())
-    except wtm.WorktreeDiverged as e:
-        # Unpushed work depends on the worktree: a human must sort it out. Pushed items only need GitLab.
-        for item in active:
-            if item.state not in PUSHED_STATES | {State.ESCALATED}:
-                _escalate(ctx, item, f"worktree diverged: {e}")
-        for item in _delivery_items(ctx, mr, PUSHED_STATES):
-            _deliver(ctx, mr, None, item)
-        return
+    wt = wtm.ensure_worktree(project, mr, ctx.home or config.home())
+    stack.reconcile_stack(store, mr, wt)
 
     discussions = {d.id: d for d in ctx.gl.list_discussions(mr.project_id, mr.iid)}
     for item in active:
@@ -158,7 +151,7 @@ async def _advance(ctx, mr, project, wt, item: WorkItem, discussion: Discussion 
         store.transition(item, State.SKIPPED, "discussion_gone")
         return
     if item.state in (State.IMPLEMENTING, State.VALIDATING) and item.plan and item.plan.kind == "code_change":
-        _resume_interrupted(ctx, wt, item)
+        _resume_interrupted(ctx, mr, wt, item)
     if item.state == State.NEW:
         store.transition(item, State.TRIAGED, "triaged")
     if item.state == State.TRIAGED:
@@ -176,17 +169,20 @@ async def _advance(ctx, mr, project, wt, item: WorkItem, discussion: Discussion 
         await _implement_and_validate(ctx, project, wt, item, discussion)
 
 
-def _resume_interrupted(ctx, wt, item: WorkItem) -> None:
+def _resume_interrupted(ctx, mr, wt, item: WorkItem) -> None:
     """An item found mid-implementation was interrupted (crash/restart). Uncommitted edits are already gone
-    (ensure_worktree). Drop its own orphan commit if it got that far; if anything else moved HEAD, re-plan."""
+    (ensure_worktree). If HEAD descends from base_sha and the commits above it belong to no other item (its own
+    orphan commit, or anything foreign), reset to base_sha and implement again; if base_sha is not below HEAD or
+    another item's commit is in between, plan again from the current HEAD."""
     head = wtm.head(wt)
     if head != item.base_sha:
-        parents, message = wtm.parents_and_message(wt, head)
-        if parents == [item.base_sha] and f"{_ITEM_TRAILER} {item.id}" in message.splitlines():
-            wtm.reset_to(wt, item.base_sha)
-        else:
+        owned = {i.commit_sha for i in ctx.store.list() if (i.project_id, i.mr_iid) == (mr.project_id, mr.iid)
+                 and i.id != item.id and i.state not in TERMINAL and i.commit_sha}
+        if not (item.base_sha and wtm.is_ancestor(wt, item.base_sha, head)
+                and owned.isdisjoint(wtm.rev_list(wt, f"{item.base_sha}..{head}"))):
             ctx.store.transition(item, State.TRIAGED, "base_moved")
             return
+        wtm.reset_to(wt, item.base_sha)
     if item.state == State.VALIDATING:
         ctx.store.transition(item, State.IMPLEMENTING, "resumed")
 
@@ -267,7 +263,12 @@ def _decide(ctx, project, wt, item: WorkItem, report: ValidationReport) -> None:
         _escalate(ctx, item, reason)
         return
     if code:
-        item.commit_sha = wtm.commit(wt, commit_message(item))
+        try:
+            item.commit_sha = wtm.commit(wt, commit_message(item), item.base_sha)
+        except wtm.NothingToCommit:
+            wtm.reset_to(wt, item.base_sha)
+            _escalate(ctx, item, "empty diff: nothing to commit")
+            return
     if d.action == "require_approval":
         store.transition(item, State.AWAITING_APPROVAL, reason)
         ctx.notify(f"mr-agent: !{item.mr_iid} thread {item.discussion_id} awaiting approval (item {item.id})")
@@ -315,12 +316,9 @@ def _delivery_items(ctx, mr, states: set[State]) -> list[WorkItem]:
     return [i for i in ctx.store.list(states) if (i.project_id, i.mr_iid) == (mr.project_id, mr.iid)]
 
 
-def _deliver(ctx, mr, wt: Path | None, item: WorkItem) -> None:
-    """Run delivery steps until the item stops moving (APPROVED -> AWAITING_CI -> DONE can happen in one pass).
-
-    wt None (diverged worktree): only already-pushed items may advance; pushing needs the worktree."""
-    states = DELIVERY_STATES if wt is not None else PUSHED_STATES
-    while item.state in states and not _waits_for_earlier_commit(ctx, wt, item):
+def _deliver(ctx, mr, wt: Path, item: WorkItem) -> None:
+    """Run delivery steps until the item stops moving (APPROVED -> AWAITING_CI -> DONE can happen in one pass)."""
+    while item.state in DELIVERY_STATES and not _waits_for_earlier_commit(ctx, wt, item):
         before = item.state
         item = delivery.deliver_step(ctx.gl, ctx.store, item, ctx.cfg, wt, ctx.now(),
                                      token_provider=ctx.token_provider)

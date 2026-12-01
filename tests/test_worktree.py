@@ -48,26 +48,6 @@ def _commit_file(wt, name, content):
     return wtm.commit(wt, f"add {name}")
 
 
-def test_drop_middle_commit(repos, home):
-    _, _, _, wt = setup(repos, home)
-    _commit_file(wt, "a.txt", "a\n")
-    b = _commit_file(wt, "b.txt", "b\n")
-    _commit_file(wt, "c.txt", "c\n")
-    assert wtm.drop_commit(wt, b) is True
-    assert not (wt / "b.txt").exists() and (wt / "a.txt").exists() and (wt / "c.txt").exists()
-
-
-def test_drop_commit_conflict_returns_false(repos, home):
-    _, _, _, wt = setup(repos, home)
-    a = _commit_file(wt, "a.txt", "1\n")
-    _commit_file(wt, "a.txt", "1\n2\n")
-    head = git(wt, "rev-parse", "HEAD")
-    assert wtm.drop_commit(wt, a) is False
-    assert git(wt, "status", "--porcelain") == ""
-    assert git(wt, "rev-parse", "HEAD") == head
-    assert git(wt, "branch", "--show-current") == "mr-agent/1-7"
-
-
 def test_is_reverted(repos, home):
     _, clone, project, wt = setup(repos, home)
     sha = _commit_file(wt, "a.txt", "a\n")
@@ -79,13 +59,30 @@ def test_is_reverted(repos, home):
     git(clone, "revert", "--no-edit", sha)
     git(clone, "push", "origin", "feature/x")
     assert wtm.is_reverted(wt, sha, "feature/x") is True
-    # or the history was rewritten so the sha is no longer an ancestor
+    # or the history was rewritten and the patch is gone with the sha
     sha2 = _commit_file(wt, "b.txt", "b\n")
     git(wt, "push", "origin", "HEAD:feature/x", "--force")
-    git(clone, "fetch", "origin")
     git(wt, "reset", "--hard", "origin/feature/x~1")
     git(wt, "push", "origin", "HEAD:feature/x", "--force")
     assert wtm.is_reverted(wt, sha2, "feature/x") is True
+
+
+def test_rebased_commit_is_not_reverted(repos, home):
+    _, clone, project, wt = setup(repos, home)
+    sha = _commit_file(wt, "a.txt", "a\n")
+    git(wt, "push", "origin", "HEAD:feature/x")
+    # upstream rebases the branch onto a new commit: sha vanishes, its patch stays
+    git(wt, "reset", "--hard", "HEAD~1")
+    _commit_file(wt, "z.txt", "z\n")
+    git(wt, "cherry-pick", sha)
+    git(wt, "push", "origin", "HEAD:feature/x", "--force")
+    assert wtm.is_ancestor(wt, sha, "origin/feature/x") is False
+    assert wtm.is_reverted(wt, sha, "feature/x") is False
+
+
+def test_unknown_sha_is_not_reverted(repos, home):
+    _, _, _, wt = setup(repos, home)
+    assert wtm.is_reverted(wt, "f" * 40, "feature/x") is False
 
 
 def test_remove_worktree(repos, home):
@@ -133,14 +130,14 @@ def test_ensure_fast_forwards_when_remote_advances(repos, home):
     assert git(again, "rev-parse", "HEAD") == git(clone, "rev-parse", "HEAD")
 
 
-def test_ensure_diverged_raises(repos, home):
+def test_ensure_diverged_keeps_head_for_reconciliation(repos, home):
     _, clone, project, wt = setup(repos, home)
-    _commit_file(wt, "a.txt", "a\n")
+    local = _commit_file(wt, "a.txt", "a\n")
     git(clone, "commit", "--allow-empty", "-m", "other")
     git(clone, "push", "origin", "feature/x")
-    import pytest
-    with pytest.raises(wtm.WorktreeDiverged):
-        wtm.ensure_worktree(project, mr(), home)
+    assert wtm.ensure_worktree(project, mr(), home) == wt  # no exception: stack.reconcile_stack decides
+    assert git(wt, "rev-parse", "HEAD") == local
+    assert git(wt, "rev-parse", "origin/feature/x") == git(clone, "rev-parse", "HEAD")
 
 
 def test_ensure_cleans_dirty_tree(repos, home):
@@ -158,14 +155,13 @@ def test_ensure_keeps_unpushed_commit(repos, home):
     assert git(wt, "rev-parse", "HEAD") == sha
 
 
-def test_ensure_missing_dir_with_unpushed_branch_raises(repos, home):
+def test_ensure_missing_dir_with_unpushed_branch_recreates_at_origin(repos, home):
     import shutil
-    import pytest
-    _, _, project, wt = setup(repos, home)
+    _, clone, project, wt = setup(repos, home)
     _commit_file(wt, "a.txt", "a\n")
     shutil.rmtree(wt)
-    with pytest.raises(wtm.WorktreeDiverged):
-        wtm.ensure_worktree(project, mr(), home)
+    assert wtm.ensure_worktree(project, mr(), home) == wt
+    assert git(wt, "rev-parse", "HEAD") == git(clone, "rev-parse", "origin/feature/x")
 
 
 def test_ensure_missing_dir_recreates_when_nothing_to_lose(repos, home):
@@ -253,3 +249,27 @@ def test_hooks_in_worktree_do_not_run(repos, home):
         (hooks / name).chmod(0o755)
     _commit_file(wt, "a.txt", "a\n")
     assert not marker.exists()
+
+
+def test_commit_squashes_onto_base(repos, home):
+    _, _, _, wt = setup(repos, home)
+    base = git(wt, "rev-parse", "HEAD")
+    _commit_file(wt, "a.txt", "a\n")  # e.g. a commit the agent made itself
+    (wt / "b.txt").write_text("b\n")
+    sha = wtm.commit(wt, "item", base)
+    assert git(wt, "rev-parse", f"{sha}^") == base
+    assert sorted(git(wt, "diff", "--name-only", base, sha).split()) == ["a.txt", "b.txt"]
+    assert git(wt, "status", "--porcelain") == ""
+
+
+def test_commit_with_nothing_to_commit_raises(repos, home):
+    import pytest
+    _, _, _, wt = setup(repos, home)
+    base = git(wt, "rev-parse", "HEAD")
+    with pytest.raises(wtm.NothingToCommit):
+        wtm.commit(wt, "item", base)
+    assert git(wt, "rev-parse", "HEAD") == base
+
+
+def test_drop_commit_is_gone():
+    assert not hasattr(wtm, "drop_commit") and not hasattr(wtm, "WorktreeDiverged")

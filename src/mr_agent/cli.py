@@ -10,7 +10,7 @@ from pathlib import Path
 import click
 import typer
 
-from mr_agent import config, credentials, delivery, onboarding, trust, worktree as wtm
+from mr_agent import config, credentials, delivery, onboarding, stack, trust
 from mr_agent.agents.runner import SdkRunner
 from mr_agent.cli_common import LOCK_TIMEOUT_S, fail, get_item, known_secrets, locked, open_store, terminal_safe
 from mr_agent.cli_trust import audit, trust_app
@@ -19,10 +19,11 @@ from mr_agent.delivery import redact
 from mr_agent.gitlab.fake import FakeGitLab
 from mr_agent.gitlab.rest import RestGitLab
 from mr_agent.guards.diff_checks import SIGNATURE, finalize_reply
-from mr_agent.models import TERMINAL, Category, State, WorkItem
+from mr_agent.models import ALLOWED, TERMINAL, Category, State, WorkItem
 from mr_agent.lock import run_lock
-from mr_agent.orchestrator import PUSHED_STATES, Context
+from mr_agent.orchestrator import Context
 from mr_agent.scheduler import notify_macos, run_loop
+from mr_agent.stack import PUSHED_STATES
 from mr_agent.store import InvalidTransition, Store
 
 UI_LABEL = "⚠ UI change — needs visual check"
@@ -142,6 +143,11 @@ def _move(store: Store, item: WorkItem, to: State, reason: str) -> None:
         fail(f"Item {item.id} is {item.state.value}; it cannot move to {to.value}.")
 
 
+def _require_move(item: WorkItem, to: State) -> None:
+    if to not in ALLOWED[item.state]:
+        fail(f"Item {item.id} is {item.state.value}; it cannot move to {to.value}.")
+
+
 def _approve(store: Store, item: WorkItem, edit: bool, reply_only: bool) -> None:
     if not reply_only and (item.plan is None or item.plan.kind == "code_change") and not _worktree(item).exists():
         fail(f"The MR worktree for item {item.id} is missing ({_worktree(item)}). Run `mr-agent run --once` to recreate it.")
@@ -194,30 +200,9 @@ def reply(item_id: int = typer.Argument(..., metavar="ID")) -> None:
 
 
 def _discard_commit(store: Store, item: WorkItem) -> None:
-    """Reset the MR worktree to the item's base_sha (R19), discarding the item and every unpushed commit above it.
-
-    Commits are never rebased or dropped one by one: a rewritten later commit would stay in the history that the
-    next approved SHA is pushed with, unapproved and unscanned. Instead every later unpushed item that holds a
-    commit (or is mid-implementation) goes back to TRIAGED with reason stack_reset and loses its commit_sha,
-    approved_sha and base_sha, so it is planned again from scratch. ESCALATED items with a commit are re-triaged
-    too; ESCALATED items without one wait for you as before. Items already pushed are never touched; items
-    without a commit take their base when implementation starts, so they need no change."""
-    if not item.commit_sha or item.state in PUSHED_STATES:
-        return
-    wt = _worktree(item)
-    if not wt.exists() or not item.base_sha or not wtm.is_ancestor(wt, item.base_sha, "HEAD"):
-        typer.echo(f"Warning: could not reset the worktree {wt} to {item.base_sha[:10] or '?'}; "
-                   "check it by hand before approving other items of this MR.", err=True)
-        return
-    wtm.reset_to(wt, item.base_sha)
-    for other in store.list():
-        if ((other.project_id, other.mr_iid) != (item.project_id, item.mr_iid) or other.id <= item.id
-                or other.state in TERMINAL | PUSHED_STATES
-                or not (other.commit_sha or other.state in (State.IMPLEMENTING, State.VALIDATING))):
-            continue
-        other.commit_sha = other.approved_sha = None
-        other.base_sha = ""
-        _move(store, other, State.TRIAGED, "stack_reset")
+    """Drop the item's unpushed commit and re-triage the items stacked on it (stack.discard_commit)."""
+    if warning := stack.discard_commit(store, item, _worktree(item)):
+        typer.echo(f"Warning: {warning}", err=True)
 
 
 @app.command()
@@ -226,10 +211,11 @@ def reject(item_id: int = typer.Argument(..., metavar="ID"), note: str = typer.O
     """Reject the work: drop its commit and demote the category one trust level."""
     store = open_store()
     item = get_item(store, item_id)
+    _require_move(item, State.REJECTED)
+    _discard_commit(store, item)
     _move(store, item, State.REJECTED, f"rejected: {note}" if note else "rejected")
     store.audit("reject", {"item": item.id, "note": note})
     trust.demote(store, str(item.category or (item.plan.category if item.plan else Category.other)), "rejected")
-    _discard_commit(store, item)
     typer.echo(f"Item {item.id} rejected.")
 
 
@@ -258,8 +244,9 @@ def skip(item_id: int = typer.Argument(..., metavar="ID")) -> None:
     """Leave the thread to a human; drops the item's unpushed commit."""
     store = open_store()
     item = get_item(store, item_id)
-    _move(store, item, State.SKIPPED, "skipped by user")
+    _require_move(item, State.SKIPPED)
     _discard_commit(store, item)
+    _move(store, item, State.SKIPPED, "skipped by user")
     typer.echo(f"Item {item.id} skipped.")
 
 
