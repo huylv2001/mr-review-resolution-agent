@@ -35,3 +35,8 @@ def test_unknown_keys_warn_and_are_ignored(home, capsys):
 
 def test_usd_per_call_default():
     assert Config(gitlab_url="x").limits.usd_per_call == 5.0
+
+
+def test_local_path_tilde_is_expanded(home):
+    import os
+    assert config.ProjectConfig(local_path="~/code/x").local_path == os.path.expanduser("~/code/x")

@@ -86,6 +86,9 @@ class FakeGitLab:
     def current_user(self) -> User:
         return self._me
 
+    def find_user(self, username: str) -> User | None:
+        return next((u for u in self._users.values() if u.username == username), None)
+
     def _mr_obj(self) -> MergeRequest:
         m = self._mr
         return MergeRequest(

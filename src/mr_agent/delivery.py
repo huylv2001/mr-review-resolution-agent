@@ -19,6 +19,7 @@ from mr_agent.gitlab.base import AuthError, GitLabClient
 from mr_agent.guards.diff_checks import SIGNATURE, finalize_reply, reply_violations
 from mr_agent.guards.secret_scan import MIN_SECRET_LEN, added_lines, delivery_secrets, secret_forms, secret_scan
 from mr_agent.models import MergeRequest, State, WorkItem
+from mr_agent.owner import owner_id
 from mr_agent.store import InvalidTransition, Store
 
 _FORBIDDEN_PUSH_ARGS = {"-f", "-d", "--force", "--delete", "--mirror", "--prune"}
@@ -149,7 +150,7 @@ def _mr_guard(gl: GitLabClient, cfg: Config, item: WorkItem, mr: MergeRequest, m
     if default or protected:
         reasons.append(f"source branch {mr.source_branch!r} is {'default' if default else 'protected'}")
     if cfg.only_own_mrs and mr.author_id != me_id:
-        reasons.append("MR author is not the current user")
+        reasons.append("MR author is not the configured owner")
     return reasons
 
 
@@ -208,7 +209,7 @@ def _push_step(gl, store, item, cfg, wt, secrets) -> WorkItem:
         return store.transition(item, State.SKIPPED, f"mr_{mr.state}")
     if mr.source_project_id != mr.project_id:
         return _escalate(store, item, ["fork MR not supported"])
-    if reasons := _mr_guard(gl, cfg, item, mr, gl.current_user().id):
+    if reasons := _mr_guard(gl, cfg, item, mr, owner_id(gl, cfg)):
         return _escalate(store, item, reasons)
 
     sha = item.approved_sha
@@ -274,7 +275,7 @@ def _reply_only_step(gl, store, item, cfg, secrets) -> WorkItem:
     mr = gl.get_mr(item.project_id, item.mr_iid)
     if mr.state != "opened":
         return store.transition(item, State.SKIPPED, f"mr_{mr.state}")
-    if reasons := _mr_guard(gl, cfg, item, mr, gl.current_user().id):
+    if reasons := _mr_guard(gl, cfg, item, mr, owner_id(gl, cfg)):
         return _escalate(store, item, reasons)
     if (stopped := _reply_and_resolve(gl, store, item, cfg, secrets)) is not None:
         return stopped

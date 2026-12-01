@@ -61,10 +61,33 @@ def test_onboarding_no_projects_and_unreachable_url(home, keystore):
         return StubClient(url, token)
 
     cfg = onboarding.run(
-        prompt=make_prompt(["https://nowhere", "https://gl.example.com/", "", ]),
+        prompt=make_prompt(["https://nowhere", "https://gl.example.com/", "", "7", "/repo/x"]),
         secret_prompt=lambda text: "good-token",
         client_factory=factory,
     )
     assert cfg.gitlab_url == "https://gl.example.com"
-    assert cfg.projects == {}
+    assert list(cfg.projects) == [7]
     assert credentials.get_token("https://gl.example.com") == "good-token"
+
+
+def test_onboarding_reprompts_until_a_project_is_given(home, keystore):
+    cfg = onboarding.run(
+        prompt=make_prompt([None, "", "abc", "5", "/repo/p"]),
+        secret_prompt=lambda text: "good-token",
+        client_factory=StubClient,
+    )
+    assert list(cfg.projects) == [5]
+
+
+def test_onboarding_asks_owner_for_bot_token(home, keystore):
+    class BotClient(StubClient):
+        def current_user(self):
+            return User(1, "project_1_bot", bot=True)
+
+    cfg = onboarding.run(
+        prompt=make_prompt([None, "alice", "5", "/repo/p"]),
+        secret_prompt=lambda text: "good-token",
+        client_factory=BotClient,
+    )
+    assert cfg.owner_username == "alice"
+    assert config.load().owner_username == "alice"

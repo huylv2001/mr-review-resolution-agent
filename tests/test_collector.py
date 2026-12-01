@@ -166,3 +166,17 @@ def test_collector_stores_comment_text_and_author(fake_gl, tmp_path):
     d1 = next(i for i in items if i.discussion_id == "d1")
     got = store.get(d1.id)
     assert (got.comment_text, got.comment_author) == ("Please handle None inputs.", "rev")
+
+
+def test_owner_username_selects_mrs_for_a_bot_token(fake_gl, store, cfg):
+    bot = User(9, "project_bot", bot=True)
+    cfg.owner_username = "me"  # MR author is user 1 ("me"); the token's user is the bot
+    assert len(collect(fake_gl, store, cfg, bot)) == 1
+
+
+def test_owner_username_unknown_raises(fake_gl, store, cfg):
+    import pytest
+    from mr_agent.owner import OwnerNotFound
+    cfg.owner_username = "nobody"
+    with pytest.raises(OwnerNotFound):
+        collect(fake_gl, store, cfg, User(9, "project_bot", bot=True))

@@ -383,21 +383,15 @@ then found the issues below. Fixed so far:
 - **I2** `pause` works in the middle of a pass; `usd_per_call` caps each agent call; the agent sandbox is
   checked once at startup; unknown config keys no longer crash.
 - **I3** questions always need `answer_question` at L3; contradictory plans escalate.
+- **I4** an edited reply, or replying instead of approving a planned diff, demotes the category; demotions
+  are announced; reply-only items (`answer_question`) now count as CI-green so they can be promoted.
+- **I5** setup requires at least one project, and `run` warns when none is configured.
+- **I6** `~` in `local_path` is expanded.
+- **I7** new `owner_username` setting (asked during setup when the token belongs to a bot): MR ownership
+  uses that user while the token's user stays "you" for filtering the agent's own notes.
 
 **Not done yet** (do not rely on these behaviours):
 
-- **I4 — trust evidence gaps.** An edited reply records "changed" evidence but does not demote the
-  category yet; replying to a `code_change` item instead of approving its diff is recorded as
-  "unchanged"; demotions are not announced in the terminal; `answer_question` can never collect CI
-  evidence, so it cannot be promoted. Partial work is on the branch `wip/i4-trust-evidence`
-  (unfinished and untested).
-- **I5 — empty project list.** If setup is finished with no project ids, nothing is monitored and the
-  agent says nothing. Always add at least one project with its `local_path`.
-- **I6 — `~` in `local_path`** is not expanded; use an absolute path.
-- **I7 — bot tokens.** With a bot or project access token, "you" becomes the bot, so `only_own_mrs`
-  matches nothing and your own comments are treated as a reviewer's. Until an `owner_username` setting
-  exists, use your personal token (see the Keychain residual risk above) or turn `only_own_mrs` off only
-  if you understand that your own notes will then drive the agent.
 - **Minor polish from the final review:** remove the unused `drop_commit`; clean up worktrees and skip
   items when an MR is merged or closed; make `show` render the exact approved commit diff; pass only
   trusted reviewers' notes to the Resolution Agent; validate an edited reply before accepting it; add

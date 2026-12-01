@@ -65,6 +65,10 @@ class RestGitLab:
     def current_user(self) -> User:
         return _user(self._request("GET", "/user").json())
 
+    def find_user(self, username: str) -> User | None:
+        users = self._request("GET", "/users", params={"username": username}).json()
+        return _user(users[0]) if users else None
+
     @staticmethod
     def _mr(d: dict) -> MergeRequest:
         return MergeRequest(d["project_id"], d["iid"], d["title"], d["source_branch"], d["target_branch"],

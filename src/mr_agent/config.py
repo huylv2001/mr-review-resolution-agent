@@ -17,6 +17,9 @@ class ProjectConfig:
     lint_cmd: str | None = None
     policy_overrides: dict = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        self.local_path = os.path.expanduser(self.local_path)  # I6
+
 
 @dataclass
 class PolicyConfig:
@@ -26,6 +29,8 @@ class PolicyConfig:
     sensitive_globs: list[str] = field(default_factory=lambda: [
         "**/migrations/**", "**/auth/**",
         "**/.gitlab-ci.yml", "**/package.json", "**/*.gradle*", "**/Podfile*", "**/Package.swift",
+        "**/.gitlab/**", "**/Makefile", "**/Dockerfile*", "**/conftest.py", "**/pyproject.toml",
+        "**/settings.gradle*",
     ])
     ui_globs: list[str] = field(default_factory=lambda: [
         "**/*View*.swift", "**/*Screen*.kt", "**/*Screen*.swift", "**/ui/**", "**/composeResources/**",
@@ -54,6 +59,7 @@ class Config:
     limits: Limits = field(default_factory=Limits)
     trusted_reviewers: list[str] = field(default_factory=list)
     only_own_mrs: bool = True
+    owner_username: str | None = None  # whose MRs to work on when the token is a bot's (I7)
 
 
 def home() -> Path:
@@ -67,7 +73,7 @@ def _path() -> Path:
 
 
 def save(cfg: Config) -> None:
-    d = asdict(cfg)
+    d = {k: v for k, v in asdict(cfg).items() if v is not None}  # TOML has no null
     d["projects"] = {str(k): {kk: vv for kk, vv in v.items() if vv is not None} for k, v in d["projects"].items()}
     _path().write_text(tomli_w.dumps(d))
 

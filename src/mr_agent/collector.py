@@ -6,6 +6,7 @@ from collections.abc import Callable
 
 from .config import Config
 from .gitlab.base import GitLabClient
+from .owner import owner_id
 from .models import TERMINAL, Discussion, Note, State, User, WorkItem
 
 TRUSTED_ACCESS_LEVEL = 30  # Developer
@@ -44,7 +45,7 @@ def collect(gl: GitLabClient, store, cfg: Config, me: User,
     note is not required); the latest trusted note then starts a new item.
     """
     created: list[WorkItem] = []
-    mrs = gl.list_open_mrs(me.id if cfg.only_own_mrs else None, list(cfg.projects))
+    mrs = gl.list_open_mrs(owner_id(gl, cfg, me) if cfg.only_own_mrs else None, list(cfg.projects))
     for mr in mrs:
         for d in gl.list_discussions(mr.project_id, mr.iid):
             if not d.resolvable:
