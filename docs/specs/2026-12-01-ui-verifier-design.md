@@ -57,12 +57,20 @@ Chosen by the user: A (conversation, 2026-12-01).
 ## Design
 
 ### Where it runs
-A separate step, not part of the item's work. It runs as its **own OS process**, `mr-agent ui-verify ID`, never
+A separate step, not part of the item's work. **The unit is the MR, not the item** (revised 2026-12-01 at the
+user's request): the build is the expensive part, and the items of an MR are stacked on one branch, so the MR's
+current tip is built **once** and the agent visits the screen of each UI item in a single device session.
+It runs as its **own OS process**, `mr-agent ui-verify MR [--item ID] [--project ID]` (alias `verify-ui`), never
 inside a scheduler pass: the pass holds the run lock and runs under `thread_timeout_s`, and a verification can
 take an hour. The process does not take the run lock, so CLI commands and other items are never delayed.
 
-- On demand: the user runs `mr-agent ui-verify ID`. With `ui_verify.auto = true` (default **false**) the scheduler
-  starts it detached for an `AWAITING_APPROVAL` item with `decision.ui_change` and `ui_verify.enabled`.
+- On demand: the user runs `mr-agent ui-verify 597` (the MR number; `--project` only when several projects are
+  monitored). It covers every `AWAITING_APPROVAL` item of the MR with `decision.ui_change` that has no evidence for
+  the current tip yet; `--item ID` limits it to one. With `ui_verify.auto = true` (default **false**) the scheduler
+  starts the same command detached for an MR that has such items and `ui_verify.enabled`.
+- The built commit is the tip of the MR's unpushed stack (the newest live item commit, which contains the older
+  ones). Evidence is stored per item, tagged with that tip, so `show` can tell which build it came from. The
+  screenshots of one item were taken on a build that also contains the other items' commits (accepted trade-off).
 - **One at a time.** The `evidence` row has status `running` plus the pid and start time. A new run refuses
   (manual) or is skipped (auto) while a live `running` row exists. A `running` row whose pid is dead is marked
   `error: interrupted` on the next check.
@@ -116,17 +124,20 @@ creating/booting/erasing the dedicated device, installing the artifact, storing 
 ### Verifier agent
 `ui_verify/agent.py` runs one SDK call with **no built-in tools**; its only tools are the driver's tools: for
 mobile the Maestro MCP tools `inspect_screen` and `take_screenshot` plus `run` limited to an allowlist of
-interaction commands; for web an in-process MCP server over Playwright. A `capture(label)` tool saves evidence. Tool results return the UI-tree as text and the
+interaction commands; for web an in-process MCP server over Playwright. Tool results return the UI-tree as text and the
 screenshot as an image block (the installed `claude-agent-sdk` passes `{"type": "image", "data", "mimeType"}`
 blocks through MCP results; if a model or SDK version refuses images, the tool falls back to UI-tree text only).
-Screenshots are written by the driver, never by the model, to `~/.config/mr-agent/evidence/<item_id>/<commit_sha>/<n>-<label>.png`. The model gets the review
+**Screenshots are captured by mr-agent's own trusted code, never by the model or Maestro**: with
+`xcrun simctl io <udid> screenshot` (Android: `adb exec-out screencap`) at every call of the model's
+`take_screenshot` tool (a PreToolUse hook, like the existing tester snapshot) and once more at the end of each
+item's visit. They are written to `~/.config/mr-agent/evidence/<item_id>/<commit_sha>/<n>-<label>.png`. The model gets the review
 comment, the plan, the changed files and the diff (all marked untrusted) and must return structured output:
 `reached` (bool), `screen` (short description), `captures` (labels), `notes`, `confidence`. The list of steps
 taken is **recorded by the driver layer** from the actual tool calls, not reported by the model. A `can_use_tool` guard allows only those tools (see Security). Cost goes through `_agent_call`.
 
 ### Evidence storage
 New table `evidence(item_id, commit_sha, platform, status, dir, summary, steps, created_at)`, created with
-`CREATE TABLE IF NOT EXISTS`; one row per (item, commit) so a retried item is verified again. Status is
+`CREATE TABLE IF NOT EXISTS`; one row per (item, built tip sha) so a retried item or a new tip is verified again. Status is
 `running | ok | not_reached | unavailable | error`; `running` rows also hold `pid` and `started_at`.
 **Retention:** evidence directories are created `0700`; they are deleted 14 days after the item is terminal or
 immediately by `cleanup_closed` when the MR is merged/closed, and `mr-agent ui-verify --purge` deletes all. Events go to the audit log (`ui_verify_started`, `ui_verify_done`).
