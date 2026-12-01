@@ -154,3 +154,34 @@ def test_git_env_neutralises_credential_helper(tmp_path, monkeypatch):
     env = c.git_env()
     assert env["GIT_CONFIG_COUNT"] == "2" and env["GIT_CONFIG_KEY_0"] == "user.name"
     assert env["GIT_CONFIG_KEY_1"] == "credential.helper" and env["GIT_CONFIG_VALUE_1"] == ""
+
+
+def _mr_json(**kw):
+    d = {"project_id": 7, "iid": 3, "title": "t", "source_branch": "f", "target_branch": "main", "state": "opened",
+         "author": {"id": 1}, "sha": "abc", "web_url": "u"}
+    return {**d, **kw}
+
+
+def test_merge_status_is_parsed():
+    def handler(req):
+        return httpx.Response(200, json=_mr_json(detailed_merge_status="need_rebase"))
+
+    assert client(handler).get_mr(7, 3).merge_status == "need_rebase"
+
+
+def test_merge_status_defaults_and_conflict_flag():
+    gl = client(lambda req: httpx.Response(200, json=_mr_json()))
+    assert gl.get_mr(7, 3).merge_status == ""
+    gl = client(lambda req: httpx.Response(200, json=_mr_json(has_conflicts=True)))
+    assert gl.get_mr(7, 3).merge_status == "conflict"
+
+
+def test_rebase_sends_put_to_the_rebase_endpoint():
+    seen = []
+
+    def handler(req):
+        seen.append((req.method, req.url.path))
+        return httpx.Response(202, json={"rebase_in_progress": True})
+
+    client(handler).rebase(7, 3)
+    assert seen == [("PUT", "/api/v4/projects/7/merge_requests/3/rebase")]

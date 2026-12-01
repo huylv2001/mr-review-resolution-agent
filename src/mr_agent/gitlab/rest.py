@@ -73,7 +73,8 @@ class RestGitLab:
     def _mr(d: dict) -> MergeRequest:
         return MergeRequest(d["project_id"], d["iid"], d["title"], d["source_branch"], d["target_branch"],
                             d["state"], d["author"]["id"], d.get("sha") or "", d["web_url"],
-                            d.get("source_project_id", d["project_id"]))
+                            d.get("source_project_id", d["project_id"]),
+                            d.get("detailed_merge_status") or ("conflict" if d.get("has_conflicts") else ""))
 
     def list_open_mrs(self, author_id: int | None, project_ids: list[int]) -> list[MergeRequest]:
         params: dict = {"state": "opened"}
@@ -81,6 +82,9 @@ class RestGitLab:
             params["author_id"] = author_id
         return [self._mr(d) for p in project_ids
                 for d in self._paginate(f"/projects/{p}/merge_requests", params)]
+
+    def rebase(self, project_id: int, iid: int) -> None:
+        self._request("PUT", f"/projects/{project_id}/merge_requests/{iid}/rebase")
 
     def get_mr(self, project_id: int, iid: int) -> MergeRequest:
         return self._mr(self._request("GET", f"/projects/{project_id}/merge_requests/{iid}").json())

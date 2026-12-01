@@ -18,9 +18,10 @@ from mr_agent.agents.resolution import render_comment, resolve_comment
 from mr_agent.agents.runner import AgentRunner
 from mr_agent.collector import _is_trusted
 from mr_agent.config import Config, PolicyConfig, ProjectConfig
-from mr_agent.gitlab.base import GitLabClient
+from mr_agent.gitlab.base import AuthError, GitLabClient
 from mr_agent.guards.diff_checks import reply_violations
 from mr_agent.guards.secret_scan import added_lines, delivery_secrets, secret_scan
+from mr_agent.owner import owner_id
 from mr_agent.models import TERMINAL, Discussion, MergeRequest, State, ValidationReport, WorkItem
 from mr_agent.store import Store
 from mr_agent.validation import ValidationSandboxUnavailable, build_report, run_checks
@@ -406,3 +407,55 @@ def cleanup_closed(ctx: Context, open_keys: set[tuple[int, int]]) -> None:
                 wtm.remove_worktree(project, mr, home)
             except Exception as e:
                 ctx.store.audit("error", {"project": mr.project_id, "mr": mr.iid, "error": f"worktree cleanup: {e}"[:300]})
+
+
+# --- auto-rebase (spec 2026-12-01-auto-rebase-design.md) ---
+
+REBASE_BUSY = {State.IMPLEMENTING, State.VALIDATING, State.AWAITING_APPROVAL, State.APPROVED} | PUSHED_STATES
+REBASE_RETRY_S = 600
+
+
+def _mr_events(ctx: Context, kind: str, mr: MergeRequest) -> list[dict]:
+    return [e for e in ctx.store.audit_log()
+            if e["kind"] == kind and e.get("project") == mr.project_id and e.get("mr") == mr.iid]
+
+
+def maybe_rebase(ctx: Context, mr: MergeRequest) -> None:
+    """Rebase an MR that GitLab says needs it, through GitLab's rebase API, when that cannot waste any work.
+
+    Only when `auto_rebase` is on, the pass is not paused, the MR passes the delivery guard, and none of its items
+    holds work on top of the old head (a rebase would send those back to planning). MRs with conflicts are only
+    reported. Every refusal is silent except one audit/notification per (MR, head)."""
+    cfg, store = ctx.cfg, ctx.store
+    if not cfg.auto_rebase or store.get_flag("paused") or mr.state != "opened" or mr.merge_status not in (
+            "need_rebase", "conflict") or mr.source_project_id != mr.project_id or mr.project_id not in cfg.projects:
+        return
+    if delivery.mr_guard(ctx.gl, cfg, mr, owner_id(ctx.gl, cfg, ctx.gl.current_user())):
+        return
+    payload = {"project": mr.project_id, "mr": mr.iid, "head": mr.sha}
+    if mr.merge_status == "conflict":
+        if not any(e.get("head") == mr.sha for e in _mr_events(ctx, "rebase_conflict", mr)):
+            store.audit("rebase_conflict", payload)
+            ctx.notify(f"mr-agent: !{mr.iid} has conflicts with {mr.target_branch}; rebase it by hand")
+        return
+    busy = [i for i in store.list() if (i.project_id, i.mr_iid) == (mr.project_id, mr.iid) and i.state in REBASE_BUSY]
+    if busy:
+        if not any(e.get("head") == mr.sha for e in _mr_events(ctx, "rebase_deferred", mr)):
+            store.audit("rebase_deferred", {**payload, "items": [i.id for i in busy]})
+        return
+    last = max((e["ts"] for e in _mr_events(ctx, "rebase", mr)), default=0.0)
+    if ctx.now() - last < REBASE_RETRY_S:
+        return
+    if store.count_events("push", 3600) + store.count_events("rebase", 3600) >= cfg.limits.push_per_hour:
+        return
+    try:
+        ctx.gl.rebase(mr.project_id, mr.iid)
+    except AuthError:
+        raise
+    except Exception as e:  # for example HTTP 403 (no permission): one notification per head, the pass goes on
+        if not any(x.get("head") == mr.sha for x in _mr_events(ctx, "rebase_failed", mr)):
+            store.audit("rebase_failed", {**payload, "error": delivery.redact(str(e), _safe_secrets(ctx))[:300]})
+            ctx.notify(f"mr-agent: could not rebase !{mr.iid}: {delivery.redact(str(e), _safe_secrets(ctx))[:120]}")
+        return
+    store.audit("rebase", payload)
+    ctx.notify(f"mr-agent: rebased !{mr.iid} onto {mr.target_branch}")

@@ -90,6 +90,7 @@ class MergeRequest:
     sha: str
     web_url: str
     source_project_id: int | None = None  # differs from project_id for fork MRs
+    merge_status: str = ""  # GitLab detailed_merge_status ("need_rebase", "conflict", ...); "" if unknown
 
     def __post_init__(self):
         if self.source_project_id is None:
