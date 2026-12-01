@@ -32,11 +32,15 @@ def _audit_ignored(store, mr, d: Discussion, note: Note) -> None:
     })
 
 
+def _already_reopened(store, item: WorkItem) -> bool:
+    return any(e["kind"] == "reopened" and e["item_id"] == item.id for e in store.audit_log())
+
+
 def collect(gl: GitLabClient, store, cfg: Config, me: User,
             on_reopened: Callable[[WorkItem], None] = lambda item: None) -> list[WorkItem]:
     """Sync open-MR discussions into the store; return the newly created (NEW) items.
 
-    `on_reopened` is called with a DONE item whose thread is unresolved again (a new
+    `on_reopened` is called (at most once per DONE item) with a DONE item whose thread is unresolved again (a new
     note is not required); the latest trusted note then starts a new item.
     """
     created: list[WorkItem] = []
@@ -51,7 +55,8 @@ def collect(gl: GitLabClient, store, cfg: Config, me: User,
                     store.transition(item, State.SKIPPED, "resolved_by_human")
                 continue
             reopened = item is not None and item.state == State.DONE
-            if reopened:
+            if reopened and not _already_reopened(store, item):
+                store.audit("reopened", {"item_id": item.id, "discussion_id": d.id})
                 on_reopened(item)
             note = _actionable_note(d, me)
             if note is None:

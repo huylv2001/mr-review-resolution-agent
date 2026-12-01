@@ -137,3 +137,20 @@ def test_reopen_without_new_note_fires_once(fake_gl, store, cfg):
     cur = store.find(1, 7, "d1")
     assert cur.id != done.id and cur.state == State.NEW and cur.last_note_id == done.last_note_id
     assert [i.id for i in first] == [cur.id] and second == []
+
+
+@pytest.mark.parametrize("last_author", [User(3, "drive_by"), None])
+def test_reopen_callback_fires_once_without_trusted_note(fake_gl, store, cfg, last_author):
+    me = fake_gl.current_user()
+    collect(fake_gl, store, cfg, me)
+    done = store.find(1, 7, "d1")
+    _drive_to_done(store, done)
+    d = fake_gl._find("d1")
+    d.notes[:] = [n for n in d.notes if n.author.id == me.id]  # drop reviewer notes
+    if last_author:
+        fake_gl.add_note("d1", last_author, "untrusted comment")
+    reopened: list = []
+    for _ in range(3):
+        assert collect(fake_gl, store, cfg, me, on_reopened=reopened.append) == []
+    assert [i.id for i in reopened] == [done.id]
+    assert store.find(1, 7, "d1").id == done.id
