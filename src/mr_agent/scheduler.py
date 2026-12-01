@@ -12,7 +12,7 @@ from mr_agent.delivery import redact
 from mr_agent.gitlab.base import AuthError
 from mr_agent.lock import LockTimeout
 from mr_agent.models import WorkItem
-from mr_agent.orchestrator import Context, process_mr
+from mr_agent.orchestrator import Context, cleanup_closed, process_mr
 from mr_agent.owner import OwnerNotFound, owner_id
 
 AUTH_MESSAGE = "mr-agent: GitLab rejected the token - run `mr-agent setup`"
@@ -40,7 +40,10 @@ async def run_pass(ctx: Context) -> None:
     """One round. Collect finishes for all MRs before any delivery (collector assumes DONE => resolved)."""
     me = ctx.gl.current_user()
     collect(ctx.gl, ctx.store, ctx.cfg, me, on_reopened=lambda item: _on_reopened(ctx, item))
-    for mr in ctx.gl.list_open_mrs(owner_id(ctx.gl, ctx.cfg, me) if ctx.cfg.only_own_mrs else None, list(ctx.cfg.projects)):
+    open_mrs = ctx.gl.list_open_mrs(owner_id(ctx.gl, ctx.cfg, me) if ctx.cfg.only_own_mrs else None,
+                                    list(ctx.cfg.projects))
+    cleanup_closed(ctx, {(m.project_id, m.iid) for m in open_mrs})
+    for mr in open_mrs:
         if ctx.store.get_flag("paused"):
             return
         try:

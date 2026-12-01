@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from mr_agent import config, credentials, delivery, policy, stack, trust, worktree as wtm
 from mr_agent.agents.poteto import SandboxUnavailable, implement
 from mr_agent.agents.resolution import render_comment, resolve_comment
 from mr_agent.agents.runner import AgentRunner
+from mr_agent.collector import _is_trusted
 from mr_agent.config import Config, PolicyConfig, ProjectConfig
 from mr_agent.gitlab.base import GitLabClient
 from mr_agent.guards.diff_checks import reply_violations
@@ -157,6 +158,7 @@ async def _advance(ctx, mr, project, wt, item: WorkItem, discussion: Discussion 
     if discussion is None:
         store.transition(item, State.SKIPPED, "discussion_gone")
         return
+    discussion = _trusted_view(ctx, mr, discussion)  # only trusted authors' notes reach the agents
     if item.state in (State.IMPLEMENTING, State.VALIDATING) and item.plan and item.plan.kind == "code_change":
         _resume_interrupted(ctx, mr, wt, item)
     if item.state == State.NEW:
@@ -192,6 +194,15 @@ def _resume_interrupted(ctx, mr, wt, item: WorkItem) -> None:
         wtm.reset_to(wt, item.base_sha)
     if item.state == State.VALIDATING:
         ctx.store.transition(item, State.IMPLEMENTING, "resumed")
+
+
+def _trusted_view(ctx, mr, discussion: Discussion) -> Discussion:
+    """The thread as the agents may see it: system notes are dropped by render_comment already; notes of
+    untrusted authors (drive-by commenters, bots) are removed so they cannot steer the model. The agent's own
+    earlier replies (written as the token's user) are kept for context."""
+    me = ctx.gl.current_user()
+    notes = [n for n in discussion.notes if n.system or n.author.id == me.id or _is_trusted(ctx.gl, ctx.cfg, mr.project_id, n)]
+    return replace(discussion, notes=notes)
 
 
 async def _plan(ctx, mr, wt, item, discussion) -> None:
@@ -367,3 +378,31 @@ def _check_reverts(ctx, mr, wt, items: list[WorkItem]) -> None:
             trust.mark(ctx.store, item.id, "reverted", True)
             trust.demote(ctx.store, str(item.category or "other"), "reverted", notify=ctx.notify)
             ctx.store.audit("reverted", {"item": item.id, "sha": item.approved_sha})  # dedupe marker
+
+
+def cleanup_closed(ctx: Context, open_keys: set[tuple[int, int]]) -> None:
+    """MRs that are no longer open (merged or closed): skip their unfinished items and remove their worktree.
+
+    `open_keys` are the (project, iid) pairs listed as open this pass. An MR missing from it may only be filtered
+    out (not mine), so GitLab is asked before anything is touched."""
+    home = ctx.home or config.home()
+    items = ctx.store.list()
+    keys = {(i.project_id, i.mr_iid) for i in items if i.state not in TERMINAL} - open_keys
+    for key in sorted(keys):
+        project = ctx.cfg.projects.get(key[0])
+        if project is None:
+            continue
+        try:
+            mr = ctx.gl.get_mr(*key)
+        except Exception:
+            continue  # GitLab hiccup: try again next pass
+        if mr.state == "opened":
+            continue
+        for item in items:
+            if (item.project_id, item.mr_iid) == key and item.state not in TERMINAL:
+                ctx.store.transition(ctx.store.get(item.id), State.SKIPPED, f"mr_{mr.state}")
+        if wtm.worktree_exists(mr, home):
+            try:
+                wtm.remove_worktree(project, mr, home)
+            except Exception as e:
+                ctx.store.audit("error", {"project": mr.project_id, "mr": mr.iid, "error": f"worktree cleanup: {e}"[:300]})

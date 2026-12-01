@@ -692,3 +692,9 @@ def test_reply_only_delivery_counts_as_green_ci(env):
     row = env.store.conn.execute("SELECT ci_green_first_try FROM trust_evidence WHERE item_id=?",
                                  (env.item.id,)).fetchone()
     assert row[0] == 1
+
+
+def test_approve_rejects_edited_reply_with_violations(env):
+    with pytest.raises(ValueError, match="not allowed"):
+        env.approve("Thanks @someone, will do by tomorrow.")
+    assert env.item.state != State.APPROVED

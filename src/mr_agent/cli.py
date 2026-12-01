@@ -10,7 +10,7 @@ from pathlib import Path
 import click
 import typer
 
-from mr_agent import config, credentials, delivery, onboarding, stack, trust
+from mr_agent import config, credentials, delivery, onboarding, stack, trust, worktree as wtm
 from mr_agent.agents.poteto import SandboxUnavailable, check_sandbox_support
 from mr_agent.agents.runner import SdkRunner
 from mr_agent.cli_common import LOCK_TIMEOUT_S, fail, get_item, known_secrets, locked, open_store, terminal_safe
@@ -42,6 +42,12 @@ def setup() -> None:
     typer.echo("Setup complete. Start the agent with `mr-agent run`.")
 
 
+def _notify(msg: str) -> None:
+    """Terminal first (always visible), then the macOS banner."""
+    typer.echo(terminal_safe(msg), err=True)
+    notify_macos(msg)
+
+
 @app.command()
 def run(once: bool = typer.Option(False, "--once", help="Do a single pass and exit."),
         fake: Path | None = typer.Option(None, "--fake", help="Offline GitLab fixture (JSON)."),
@@ -62,7 +68,7 @@ def run(once: bool = typer.Option(False, "--once", help="Do a single pass and ex
         if not token:
             fail("No GitLab token found in the Keychain. Run `mr-agent setup`.")
         gl = RestGitLab(cfg.gitlab_url, token)
-    ctx = Context(gl, open_store(), cfg, SdkRunner(), now=time.time, notify=notify_macos,
+    ctx = Context(gl, open_store(), cfg, SdkRunner(), now=time.time, notify=_notify,
                   token_provider=lambda: token)
     try:
         asyncio.run(run_loop(ctx, once, lock=lambda: run_lock(config.home(), LOCK_TIMEOUT_S)))
@@ -101,6 +107,18 @@ def queue() -> None:
                    + terminal_safe(f"{ui}{reasons.get(i.id, '')}"))
 
 
+def _approved_diff(i: WorkItem) -> str | None:
+    """The diff of the exact commit that approval/delivery will use (base..commit), read from git."""
+    sha = i.approved_sha or i.commit_sha
+    wt = _worktree(i)
+    if not (sha and i.base_sha and wt.exists()):
+        return None
+    try:
+        return wtm.diff_range(wt, i.base_sha, sha)
+    except (subprocess.CalledProcessError, OSError):
+        return None
+
+
 @app.command()
 def show(item_id: int = typer.Argument(..., metavar="ID")) -> None:
     """Show everything needed to decide: comment, plan, diff, checks, reviewer notes, draft reply."""
@@ -124,7 +142,7 @@ def show(item_id: int = typer.Argument(..., metavar="ID")) -> None:
         out.append(f"Reviewer ({r.reviewer_verdict}): {r.reviewer_notes}")
         if r.violations:
             out.append("Violations:\n" + "\n".join(f"  - {v}" for v in r.violations))
-        out.append(f"\nDiff:\n{r.diff}")
+        out.append(f"\nDiff:\n{_approved_diff(i) or r.diff}")
     if i.decision:
         out.append(f"Policy: {i.decision.action}: {'; '.join(i.decision.reasons)}")
     if i.plan:
@@ -165,7 +183,8 @@ def _approve(store: Store, item: WorkItem, edit: bool, reply_only: bool) -> None
             if not text.removesuffix(SIGNATURE.strip()).strip():
                 fail("The edited reply is empty; nothing was approved.")
     try:
-        delivery.approve(store, item, text, _worktree(item), reply_only=reply_only, notify=typer.echo)
+        delivery.approve(store, item, text, _worktree(item), reply_only=reply_only, notify=typer.echo,
+                         secrets=known_secrets())
     except (ValueError, subprocess.CalledProcessError) as e:
         fail(f"Cannot approve item {item.id}: {e}")
     typer.echo(f"Item {item.id} approved. It will be delivered on the next pass of `mr-agent run`.")

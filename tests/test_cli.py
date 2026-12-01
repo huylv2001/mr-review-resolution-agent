@@ -530,3 +530,25 @@ def test_reject_prints_the_demotion(ready):
     trust._set_level(orch.store, "null_check", 2, 1.0, "trust_promote", {})
     r = invoke("reject", str(item.id))
     assert "trust: null_check demoted to L1 (rejected)" in r.output
+
+
+def test_show_renders_the_commit_diff_not_the_stored_report(ready):
+    orch, item = ready
+    item.report.diff = "STALE-REPORT-DIFF"
+    orch.store.save(item)
+    out = invoke("show", str(item.id)).output
+    assert "STALE-REPORT-DIFF" not in out and "calc.py" in out
+
+
+def test_approve_rejects_edited_reply_with_mention(ready, monkeypatch):
+    orch, item = ready
+    monkeypatch.setattr(click, "edit", lambda text=None, **kw: "Thanks @bob, done")
+    r = invoke("approve", str(item.id), "--edit-reply")
+    assert r.exit_code == 1 and "not allowed" in r.output
+    assert orch.store.get(item.id).state == State.AWAITING_APPROVAL
+
+
+def test_run_notifications_are_echoed_to_the_terminal(home, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "notify_macos", lambda msg: None)
+    cli._notify("trust: x demoted to L1 (edited)")
+    assert "trust: x demoted to L1 (edited)" in capsys.readouterr().err

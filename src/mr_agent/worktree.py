@@ -57,6 +57,10 @@ def ensure_worktree(project: ProjectConfig, mr: MergeRequest, home: Path) -> Pat
     return wt
 
 
+def worktree_exists(mr: MergeRequest, home: Path) -> bool:
+    return _path(mr, home).exists()
+
+
 def remove_worktree(project: ProjectConfig, mr: MergeRequest, home: Path) -> None:
     wt = _path(mr, home)
     if wt.exists():
