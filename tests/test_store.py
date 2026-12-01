@@ -174,3 +174,10 @@ def test_evidence_dirs_and_forget(store):
     assert store.evidence_dirs_for_items([1]) == ["/tmp/ev/1"]
     store.evidence_forget([1])
     assert store.evidence_for_item(1) == [] and len(store.evidence_for_item(2)) == 1
+
+
+def test_evidence_item_ids_lists_every_item_with_evidence(store):
+    store.evidence_start(5, SHA, "ios", 1, 1.0)
+    store.evidence_start(5, "b" * 40, "ios", 1, 2.0)
+    store.evidence_start(9, SHA, "ios", 1, 3.0)
+    assert sorted(store.evidence_item_ids()) == [5, 9]

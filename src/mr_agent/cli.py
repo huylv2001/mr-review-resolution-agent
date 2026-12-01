@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -27,6 +28,7 @@ from mr_agent.orchestrator import Context
 from mr_agent.scheduler import notify_macos, run_loop
 from mr_agent.stack import PUSHED_STATES
 from mr_agent.store import InvalidTransition, Store
+from mr_agent.ui_verify.runner import tip_sha_of, verify_mr
 
 UI_LABEL = "⚠ UI change — needs visual check"
 FAKE_TOKEN = "fake-offline-token"
@@ -120,6 +122,23 @@ def _approved_diff(i: WorkItem) -> str | None:
         return None
 
 
+def _evidence_lines(store: Store, i: WorkItem) -> list[str]:
+    """The UI evidence section of `show`: newest results first, older builds marked, image paths listed."""
+    rows = store.evidence_for_item(i.id)[:3]
+    if not rows:
+        return []
+    wt = _worktree(i)
+    tip = tip_sha_of(store, wt, i.project_id, i.mr_iid) if wt.exists() else None
+    out: list[str] = []
+    for e in rows:
+        older = " (older build)" if tip and e.tip_sha != tip else ""
+        out.append(f"\nUI evidence ({e.status}, {e.platform}, build {e.tip_sha[:10]}){older}: {e.summary}")
+        if e.dir:
+            out += [f"  {p}" for p in sorted(Path(e.dir).glob("*.png"))]
+            out.append(f'  open "{e.dir}"')
+    return out
+
+
 @app.command()
 def show(item_id: int = typer.Argument(..., metavar="ID")) -> None:
     """Show everything needed to decide: comment, plan, diff, checks, reviewer notes, draft reply."""
@@ -149,6 +168,7 @@ def show(item_id: int = typer.Argument(..., metavar="ID")) -> None:
     if i.plan:
         out.append(f"\nDraft reply:\n{finalize_reply(i.plan.draft_reply)}")
     out.append(f"\nLast reason: {_last_reasons(store).get(i.id, '-')}")
+    out += _evidence_lines(store, i)
     if i.commit_sha and (wt := _worktree(i)).exists():
         out.append(f"Commit {i.commit_sha[:10]} (base {i.base_sha[:10]}); inspect: git -C {wt} show {i.commit_sha}")
     typer.echo(redact(terminal_safe("\n".join(out)), known_secrets()))
@@ -328,3 +348,61 @@ def resume() -> None:
     store.set_flag("paused", "")
     store.audit("resume", {"was": was})
     typer.echo(f"Resumed (was paused: {was})." if was else "Resumed (it was not paused).")
+
+
+# --- UI verification (optional) ---
+
+def _purge_evidence(store: Store) -> int:
+    """Delete every evidence directory under the evidence root and every evidence row. Returns directories removed."""
+    root = config.home() / "evidence"
+    removed = 0
+    if root.is_dir():
+        for child in list(root.iterdir()):
+            removed += sum(1 for _ in child.glob("*")) if child.is_dir() else 0
+            shutil.rmtree(child, ignore_errors=True) if child.is_dir() else child.unlink(missing_ok=True)
+    store.evidence_forget(store.evidence_item_ids())
+    return removed
+
+
+@app.command("ui-verify")
+def ui_verify(
+    mr: int | None = typer.Argument(None, metavar="MR", help="MR number (!597 is 597)."),
+    item: int | None = typer.Option(None, "--item", help="Only this item."),
+    project: int | None = typer.Option(None, "--project", help="Project id (needed when several are monitored)."),
+    purge: bool = typer.Option(False, "--purge", help="Delete all UI evidence and exit."),
+) -> None:
+    """Build an MR's current tip once and let the agent photograph the screen of each UI item that waits for approval.
+
+    Optional and off by default (`[projects.N.ui_verify]`). It never changes an item; you still decide. Slow (a build)
+    and it costs money: run it on purpose."""
+    store = open_store()
+    if purge:
+        typer.echo(f"Purged {_purge_evidence(store)} evidence directories.")
+        return
+    if mr is None:
+        fail("Give the MR number, for example `mr-agent ui-verify 597`.")
+    cfg = config.load()
+    if cfg is None:
+        fail("No configuration yet. Run `mr-agent setup`.")
+    if project is None:
+        if len(cfg.projects) != 1:
+            fail(f"Several projects are monitored ({', '.join(map(str, cfg.projects)) or 'none'}); pass --project ID.")
+        project = next(iter(cfg.projects))
+    if not any((i.project_id, i.mr_iid) == (project, mr) for i in store.list()):
+        fail(f"No items for !{mr} in project {project}.")
+    rows = asyncio.run(verify_mr(store, cfg, SdkRunner(), config.home(), project, mr,
+                                 item_ids=[item] if item is not None else None))
+    if not rows:
+        typer.echo(f"Nothing to verify for !{mr}: no item waits for approval with a UI change and without evidence "
+                   "for the current build.")
+        return
+    if all(e.status == "running" for e in rows):
+        typer.echo(f"Another verification is already running (pid {rows[0].pid}); try again when it ends.")
+        return
+    for e in rows:
+        typer.echo(terminal_safe(f"item {e.item_id}: {e.status} — {e.summary}"))
+    if any(e.status in ("error", "unavailable") for e in rows):
+        raise typer.Exit(1)
+
+
+app.command("verify-ui", hidden=True)(ui_verify)

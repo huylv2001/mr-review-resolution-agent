@@ -189,6 +189,9 @@ class Store:
             self.evidence_finish(eid, "error", "", "interrupted", [])
         return dead
 
+    def evidence_item_ids(self) -> list[int]:
+        return [r["item_id"] for r in self.conn.execute("SELECT DISTINCT item_id FROM evidence")]
+
     def evidence_dirs_for_items(self, item_ids: list[int]) -> list[str]:
         if not item_ids:
             return []
