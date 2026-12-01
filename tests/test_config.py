@@ -153,3 +153,10 @@ def test_an_invalid_skip_pattern_is_a_config_error_naming_the_key(home):
     (config.home() / "config.toml").write_text('gitlab_url = "https://gl.example.com"\nskip_patterns = ["(unclosed"]\n')
     with pytest.raises(ValueError, match="skip_patterns"):
         config.load()
+
+
+def test_skip_notices_is_off_by_default_and_round_trips(home):
+    assert Config(gitlab_url="u").skip_notices is False
+    cfg = Config(gitlab_url="https://gl.example.com", skip_notices=True)
+    config.save(cfg)
+    assert config.load().skip_notices is True

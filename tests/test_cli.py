@@ -784,3 +784,56 @@ def test_cost_days_option_limits_the_window(home):
     store.record_call(1, 1, 7, "plan", "sonnet", 0.3, True)
     r = invoke("cost", "--days", "1")
     assert "1 agent calls" in r.output and "$0.30" in r.output and "$9.00" not in r.output
+
+
+# --- skip / reject notices ---
+
+def _notices_on(home, on=True):
+    config.save(config.Config(gitlab_url="https://gl.example.com", skip_notices=on,
+                              projects={1: config.ProjectConfig(local_path="/x")}))
+
+
+def test_skip_queues_a_resolving_notice_with_the_users_reason(home):
+    store, item = new_item(home)
+    _notices_on(home)
+    r = invoke("skip", str(item.id), "--note", "needs a product decision")
+    assert r.exit_code == 0, r.output
+    [n] = store.notices_list()
+    assert (n["kind"], n["ref"], n["resolve"], n["discussion_id"], n["mr_iid"]) == ("skipped", item.id, True, "d9", 7)
+    assert "needs a product decision" in n["text"]
+    assert "posted" in r.output and "resolve" in r.output
+
+
+def test_skip_without_a_note_uses_the_default_reason(home):
+    store, item = new_item(home)
+    _notices_on(home)
+    invoke("skip", str(item.id))
+    assert "left to a person" in store.notices_list()[0]["text"]
+
+
+def test_reject_queues_a_resolving_notice(home):
+    store, item = new_item(home, kind="code_change", category=Category.null_check)
+    _notices_on(home)
+    invoke("reject", str(item.id), "--note", "conflicts with the earlier decision")
+    [n] = store.notices_list()
+    assert (n["kind"], n["resolve"]) == ("rejected", True) and "conflicts with the earlier decision" in n["text"]
+
+
+def test_no_notice_when_the_setting_is_off(home):
+    store, item = new_item(home)
+    _notices_on(home, on=False)
+    r = invoke("skip", str(item.id))
+    assert r.exit_code == 0 and store.notices_list() == [] and "posted" not in r.output
+
+
+def test_no_notice_when_there_is_no_config(home):
+    store, item = new_item(home)
+    assert invoke("skip", str(item.id)).exit_code == 0 and store.notices_list() == []
+
+
+def test_a_note_with_a_mention_is_refused_before_anything_is_changed(home):
+    store, item = new_item(home)
+    _notices_on(home)
+    r = invoke("skip", str(item.id), "--note", "ask @bob")
+    assert r.exit_code == 1 and "mention" in r.output
+    assert store.get(item.id).state == State.AWAITING_APPROVAL and store.notices_list() == []

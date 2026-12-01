@@ -143,11 +143,11 @@ While something waits for you, nothing touches GitLab: the branch, patch and dra
 | `mr-agent queue` | Items awaiting approval or escalated: id, MR, state, category, reason. Items touching UI are flagged `⚠ UI change — needs visual check` |
 | `mr-agent show ID` | Reviewer comment, plan, checks, reviewer notes, violations, diff, policy reasons, draft reply, commit |
 | `mr-agent approve ID... [--edit-reply]` | Approve the validated commit and reply of one or more items (`mr-agent approve 4 5 6`; one that cannot be approved is reported and skipped, the rest go through). `--edit-reply` opens `$EDITOR` and takes a single ID. Only for `AWAITING_APPROVAL` |
-| `mr-agent reject ID [--note TEXT]` | Reject (final), drop its unpushed commit, demote the category one trust level |
+| `mr-agent reject ID [--note TEXT]` | Reject (final), drop its unpushed commit, demote the category one trust level. With `skip_notices` the note is posted on the thread and the thread resolved |
 | `mr-agent retry ID --guidance TEXT` | Plan again from `TRIAGED` with your hint (attempts reset to 0); drops its unpushed commit |
 | `mr-agent implement ID` | For an escalated `optional_suggestion` or `unclear` item: treat it as a `code_change` |
 | `mr-agent reply ID` | Answer in the thread and resolve it without code changes; opens `$EDITOR` on the reply |
-| `mr-agent skip ID` | Leave the thread to humans (final); drops its unpushed commit |
+| `mr-agent skip ID [--note TEXT]` | Leave the thread to humans (final); drops its unpushed commit. With `skip_notices` the note (or a default reason) is posted and the thread **resolved** |
 | `mr-agent pause` / `mr-agent resume` | Emergency brake; `resume` also clears a pause set by a usage limit |
 | `mr-agent trust` / `mr-agent trust promote CATEGORY` | See [Trust ladder](#trust-ladder) |
 | `mr-agent audit [--limit N]` | Newest audit entries first (default 50), known secrets redacted |
@@ -229,6 +229,30 @@ Three levers, all in `config.toml`:
   `skip_patterns = ["· low\\]", "(?i)^nit:"]` drops comments whose body matches. A skipped comment creates no item and
   costs nothing; it is written once to the audit log as `filtered_comment` (see `mr-agent audit`).
 - **Limits.** `max_turns`, `limits.usd_per_call` and `limits.usd_per_day` cap a single call and a day.
+
+## Skip notices
+
+A comment the agent does not act on leaves no trace on GitLab by default. With `skip_notices = true` the agent posts a
+short reason on the thread, so the reviewer knows it was seen:
+
+| Case | What is posted | Thread resolved? |
+|---|---|---|
+| a comment dropped by `ignore_authors` or `skip_patterns` | a fixed sentence naming the rule | yes |
+| `mr-agent skip ID [--note TEXT]` | your note, or a default reason | yes |
+| `mr-agent reject ID [--note TEXT]` | your note, or a default reason | yes |
+| an optional suggestion or unclear comment that is escalated | "waiting for the MR author to decide" | no (it is still open work) |
+
+Notes:
+
+- It is **off by default**, because it posts to GitLab without a per-comment approval. For skip and reject the approval is
+  your own command; for filtered and escalated comments it is the setting itself. Every text is a fixed template plus
+  your own note, never model output, signed like any reply.
+- `skip` now **resolves** the thread, so a reviewer who disagrees has to reopen it.
+- Posting happens on the next pass of `mr-agent run`: not while paused, within `limits.reply_per_day` (shared with
+  normal replies), only into threads that still exist and are open, and never twice. A note with an `@mention`, a
+  deadline promise or a secret is refused when you run `skip` or `reject` (nothing changes), and a text that becomes
+  unpostable later is recorded and notified once.
+- `mr-agent audit` shows each post as a `reply` entry with a `notice` field.
 
 ## Auto-rebase
 
@@ -441,6 +465,7 @@ review_model = ""                  # the read-only tester subagent that checks t
 retry_model = ""                   # implementation from the second attempt on (empty = `model`)
 ignore_authors = []                # usernames whose comments never become items
 skip_patterns = []                 # case-insensitive regexes: a matching comment never becomes an item
+skip_notices = false               # post a short reason on threads the agent does not act on (see Skip notices)
 auto_rebase = false                # rebase an MR GitLab says needs it, when none of its items holds work
 trusted_reviewers = []             # usernames trusted regardless of project access level
 

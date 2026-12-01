@@ -12,6 +12,7 @@ from mr_agent.delivery import redact
 from mr_agent.gitlab.base import AuthError
 from mr_agent.lock import LockTimeout
 from mr_agent.models import WorkItem
+from mr_agent.notices import deliver_notices
 from mr_agent.orchestrator import Context, cleanup_closed, maybe_rebase, process_mr
 from mr_agent.owner import OwnerNotFound, owner_id
 from mr_agent.ui_verify.spawn import maybe_spawn_verify
@@ -49,6 +50,7 @@ async def run_pass(ctx: Context) -> None:
             return
         try:
             await process_mr(ctx, mr)
+            deliver_notices(ctx, mr)
             maybe_rebase(ctx, mr)
             maybe_spawn_verify(ctx.store, ctx.cfg, mr.project_id, mr.iid, now=ctx.now(), home=ctx.home)
         except AuthError:
