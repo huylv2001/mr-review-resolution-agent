@@ -220,10 +220,15 @@ push/reply/resolve commands. New notes can be added per "time step" to test the 
    controls are:
    - **OS sandbox** (Agent SDK `sandbox`): enabled, no unsandboxed commands, no auto-allow, network
      with no allowed domains, filesystem writes limited to the worktree, no Mach lookup of the Keychain
-     service. If the installed SDK cannot express one of these, `implement` refuses to run.
+     service. If the installed SDK cannot express one of these, `implement` refuses to run — except the
+     Keychain lookup (R13): the bundled CLI's macOS sandbox profile always allows `com.apple.SecurityServer`.
+     Mitigation: the agent env drops mr-agent's own Python (`sys.prefix/bin`, `VIRTUAL_ENV`, `PYTHONPATH`)
+     so a script cannot silently read the token through the binary that stored it (another binary triggers
+     a visible macOS prompt), network is off, and the pre-push scan covers the diff, **commit messages** and
+     the reply. Residual risk is documented in the README.
    - **Git hardening in the agent env:** `core.hooksPath=/dev/null`, `core.fsmonitor=false` injected via
      `GIT_CONFIG_*`, which the agent cannot override.
-   - **Pre-push secret scan (Delivery):** the diff and reply must not contain the GitLab token, any value
+   - **Pre-push secret scan (Delivery):** the diff, commit messages and reply must not contain the GitLab token, any value
      of the agent's `ANTHROPIC_*`/`CLAUDE_CODE_OAUTH_TOKEN` env, or common secret patterns
      (private keys, `glpat-`, `ghp_`, `sk-ant-`, AWS keys) → escalate, never push.
    - **Human approval** of the exact diff (item 3).
