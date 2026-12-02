@@ -33,12 +33,20 @@ textarea,input{font:inherit;width:100%;background:var(--code);color:var(--ink);b
 .log{font:12px ui-monospace,Menlo,monospace;color:var(--mut);padding:6px 12px;max-height:110px;overflow:auto;border-top:1px solid var(--line);white-space:pre-wrap}
 .banner{background:#ffb34022;color:var(--warn);padding:6px 12px;border-radius:8px;margin-bottom:10px;display:none}
 .empty{color:var(--mut);padding:40px;text-align:center}
+.tabs{display:flex;gap:4px;max-width:900px;margin:0 0 8px}.tabs button{border-radius:8px 8px 0 0}.tabs button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+.pane{display:none;max-width:900px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 20px}.pane.on{display:block}
+.kv{display:grid;grid-template-columns:190px 1fr;gap:8px 12px;align-items:center;margin:8px 0}.kv label{color:var(--mut);font-size:13px}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--ok);margin-right:6px}.dot.off{background:var(--mut)}
+table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:6px 8px;border-top:1px solid var(--line);vertical-align:top;font-size:13px}th{color:var(--mut);font-weight:500}
+td code{background:var(--code);padding:1px 6px;border-radius:5px;font:12px ui-monospace,Menlo,monospace;cursor:pointer}
+.step{display:flex;gap:10px;margin:8px 0}.step i{font-style:normal;background:var(--acc);color:#fff;border-radius:50%;width:22px;height:22px;display:flex;align-items:center;justify-content:center;font-size:12px;flex:none}
 </style></head><body>
 <div class="bar"><span>🗂 mr-agent <b id="cnt">3</b></span><span>Wi-Fi</span><span>10:42</span></div>
 <h2>1. Menu bar (bấm vào icon)</h2>
 <div class="pop" id="pop"></div>
-<h2>2. Cửa sổ review — thử bấm thật: chọn item, Approve / Reject / Skip / ui-verify, hoặc gõ lệnh ở ô dưới trái</h2>
-<div class="win">
+<div class="tabs" id="tabs"><button class="on" data-t="review">Review</button><button data-t="agent">Agent đang chạy</button><button data-t="setup">Setup</button><button data-t="cmds">Lệnh mẫu</button></div>
+<h2>2. Cửa sổ app (4 tab) — tab Review — thử bấm thật: chọn item, Approve / Reject / Skip / ui-verify, hoặc gõ lệnh ở ô dưới trái</h2>
+<div class="pane on" id="p-review" style="padding:0;border:0;background:none"><div class="win">
  <div class="side"><div class="top"><span>Đang chờ bạn</span><button onclick="refresh()">↻</button></div><div id="list"></div>
   <div style="flex:1"></div>
   <div class="log" id="log">$ mr-agent queue --json</div>
@@ -46,6 +54,36 @@ textarea,input{font:inherit;width:100%;background:var(--code);color:var(--ink);b
  </div>
  <div class="main" id="main"></div>
 </div>
+</div>
+<div class="pane" id="p-agent">
+<h3 style="margin:0 0 8px">Agent (<code>mr-agent run</code>)</h3>
+<div class="kv"><label>Trạng thái</label><div><span class="dot" id="adot"></span><b id="ast">Đang chạy</b> · pid 48213 · từ 08:03</div>
+<label>Điều khiển</label><div><button onclick="agent('start')">▶ Start</button> <button onclick="agent('stop')">■ Stop</button> <button onclick="agent('pause')">⏸ Pause</button> <button onclick="agent('resume')">⏵ Resume</button></div>
+<label>Token hôm nay</label><div>3.2M / 5M (64%)<div style="height:6px;background:var(--code);border-radius:3px;margin-top:4px"><div style="width:64%;height:6px;background:var(--acc);border-radius:3px"></div></div></div>
+<label>Hoạt động gần đây</label><div class="mut">10:31 !552 item 29 → AWAITING_APPROVAL<br>10:12 !547 item 33 → ESCALATED<br>09:50 !552 item 31 → TRIAGED</div></div>
+<p class="mut">Agent chạy nền bằng chính lệnh <code>mr-agent run</code>; app chỉ bật/tắt nó. (Đây là phần F2 — nằm trong mockup để bạn xem trọn bức tranh.)</p></div>
+<div class="pane" id="p-setup">
+<h3 style="margin:0 0 8px">Cài đặt lần đầu</h3>
+<div class="step"><i>1</i><div>Cài CLI: <code>scripts/install-cli.sh</code> tạo symlink <code>/opt/homebrew/bin/mr-agent</code> <span class="tag" style="color:var(--ok)">✓ đã có</span></div></div>
+<div class="step"><i>2</i><div>Config: <code>~/.config/mr-agent/config.toml</code> (GitLab URL, project 129, limits) <span class="tag" style="color:var(--ok)">✓ đã có</span></div></div>
+<div class="step"><i>3</i><div>Token GitLab trong Keychain <span class="tag" style="color:var(--ok)">✓ đã có</span></div></div>
+<div class="step"><i>4</i><div>Cho phép thông báo macOS <button onclick="alert('Mockup: sẽ hiện hộp xin quyền macOS')">Cho phép…</button></div></div>
+<div class="step"><i>5</i><div>Tự mở app khi đăng nhập <label><input type="checkbox" style="width:auto" checked> bật</label></div></div>
+<h3 style="margin:16px 0 4px">Tùy chọn app</h3>
+<div class="kv"><label>Đường dẫn mr-agent</label><input value="/opt/homebrew/bin/mr-agent"><label>Chu kỳ refresh</label><input value="30 giây"><label>Thông báo</label><div>Item mới chờ duyệt ☑ · Escalated ☑ · Agent dừng ☑</div></div>
+<p class="mut">Token GitLab và API key không bao giờ nhập vào app; app chỉ gọi CLI.</p></div>
+<div class="pane" id="p-cmds">
+<h3 style="margin:0 0 8px">Lệnh mẫu <span class="mut">(bấm vào lệnh để thử ở tab Review)</span></h3>
+<table><tr><th>Việc cần làm</th><th>Lệnh CLI</th><th>Nút trong app</th></tr>
+<tr><td>Xem hàng chờ</td><td><code>mr-agent queue</code></td><td>danh sách bên trái</td></tr>
+<tr><td>Xem chi tiết</td><td><code>mr-agent show 29</code></td><td>chọn item</td></tr>
+<tr><td>Duyệt</td><td><code>mr-agent approve 29</code></td><td>✓ Approve</td></tr>
+<tr><td>Từ chối kèm lý do</td><td><code>mr-agent reject 31 --note "lý do"</code></td><td>✕ Reject…</td></tr>
+<tr><td>Bỏ qua</td><td><code>mr-agent skip 33</code></td><td>Skip</td></tr>
+<tr><td>Chụp UI kiểm chứng</td><td><code>mr-agent ui-verify 552 --platform ios</code></td><td>▶ ui-verify</td></tr>
+<tr><td>Thử lại</td><td><code>mr-agent retry 29</code></td><td>↻ Retry</td></tr>
+<tr><td>Chạy agent / tạm dừng</td><td><code>mr-agent run</code> · <code>pause</code> · <code>resume</code></td><td>tab Agent</td></tr>
+<tr><td>Xem token</td><td><code>mr-agent cost</code></td><td>tab Agent</td></tr></table></div>
 <p class="mut" style="max-width:900px">Mockup tĩnh với dữ liệu giả. App thật: mỗi nút/lệnh gọi <code>mr-agent approve|reject|skip|ui-verify</code>, hiện đúng output và exit code, không đụng database.</p>
 <script>
 let items=[
@@ -102,5 +140,9 @@ function runCmd(){
  act(c,id,rest.join(" "));
 }
 $("#cmd").addEventListener("keydown",e=>{if(e.key=="Enter")runCmd()});
+
+document.querySelectorAll("#tabs button").forEach(b=>b.onclick=()=>{document.querySelectorAll("#tabs button").forEach(x=>x.classList.toggle("on",x==b));document.querySelectorAll(".pane").forEach(p=>p.classList.toggle("on",p.id=="p-"+b.dataset.t))});
+document.querySelectorAll("#p-cmds code").forEach(c=>c.onclick=()=>{const m=c.textContent.match(/^mr-agent (.*)$/);if(!m)return;document.querySelector('#tabs [data-t=review]').click();$("#cmd").value=m[1].replace(/--note.*/,"").replace(/ \d{3}.*--platform.*/,x=>x);$("#cmd").focus()});
+function agent(a){const on=a=="start"||a=="resume";$("#adot").className="dot"+(a=="stop"?" off":"");$("#ast").textContent=a=="stop"?"Đã dừng":a=="pause"?"Tạm dừng":"Đang chạy";log("$ mr-agent "+(a=="start"?"run":a))}
 render();
 </script></body></html>
