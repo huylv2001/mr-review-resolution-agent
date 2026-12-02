@@ -25,7 +25,12 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>NSAppleEventsUsageDescription</key><string>mr-agent opens Terminal so you can enter your GitLab token there.</string>
 </dict></plist>
 PLIST
-codesign --force --sign - "$APP"
+# An ad-hoc signature changes with every build, so macOS treats each build as a new app and asks for Desktop, Terminal
+# and notification access again. Set MR_AGENT_SIGN_IDENTITY to a code-signing identity of yours (see
+# `security find-identity -v -p codesigning`) and the permissions you allow once are remembered across rebuilds.
+IDENTITY="${MR_AGENT_SIGN_IDENTITY:--}"
+codesign --force --sign "$IDENTITY" "$APP"
+[ "$IDENTITY" = "-" ] && echo "Signed ad hoc: macOS will ask for permissions again after every rebuild (set MR_AGENT_SIGN_IDENTITY to avoid that)." >&2
 codesign --verify --strict "$APP"
 echo "Built $(pwd)/$APP"
 echo "Run it:    open \"$(pwd)/$APP\""

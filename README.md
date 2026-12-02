@@ -396,6 +396,7 @@ The app never opens the database and never writes the config itself: every read 
 
 ```bash
 scripts/build-mac-app.sh            # builds macapp/build/MrAgentBar.app (needs Xcode's command line tools)
+MR_AGENT_SIGN_IDENTITY="Apple Development: Your Name (TEAMID)" scripts/build-mac-app.sh   # stable signature: macOS asks for permissions only once
 open macapp/build/MrAgentBar.app    # or copy it to /Applications
 ```
 
