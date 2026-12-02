@@ -26,7 +26,8 @@ from mr_agent.owner import owner_id
 from mr_agent.models import TERMINAL, Discussion, MergeRequest, State, ValidationReport, WorkItem
 from mr_agent.store import Store
 from mr_agent.ui_verify import retention
-from mr_agent.validation import ValidationSandboxUnavailable, build_report, configured_checks, run_checks
+from mr_agent.validation import (ValidationSandboxUnavailable, build_report, configured_checks, regression_report,
+                                 run_checks)
 
 WORK_STATES = {State.NEW, State.TRIAGED, State.PLANNED, State.IMPLEMENTING, State.VALIDATING}
 PUSHED_STATES = stack.PUSHED_STATES
@@ -261,6 +262,11 @@ async def _implement_and_validate(ctx, project, wt, item, discussion) -> None:
         return
     report = build_report(wt, item.base_sha, item.plan, out or {}, checks, ctx.cfg)
     report.checks_run = configured_checks(project)
+    if item.plan.kind == "code_change":
+        report.regression_test, regression_violations = await asyncio.to_thread(
+            regression_report, wt, item.base_sha, project, (out or {}).get("regression_test"), report.diff,
+            ctx.cfg.thread_timeout_s)
+        report.violations += regression_violations
     report.violations += _agent_violations(out) + _reply_secrets(ctx, item.plan.draft_reply)
     report.violations += [f"diff: {v}" for v in secret_scan([added_lines(report.diff)], ctx.secrets())]
     if not report.files_changed:

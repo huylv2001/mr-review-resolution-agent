@@ -66,6 +66,11 @@ def scope_violations(changed: list[str], plan_files: list[str]) -> list[str]:
     return [f"{f}: changed file is not in the plan" for f in changed if _norm(f) not in allowed]
 
 
+def new_test_files(diff: str) -> list[str]:
+    """Test files the diff creates (a regression test added for the comment); a changed test is not one."""
+    return [f["path"] for f in _parse_diff(diff) if f["new"] and not f["deleted"] and _TEST_PATH.search(f["path"])]
+
+
 def _parse_diff(diff: str) -> list[dict]:
     """Split a git unified diff into per-file dicts: path, deleted, added, removed."""
     files: list[dict] = []
@@ -74,12 +79,14 @@ def _parse_diff(diff: str) -> list[dict]:
         if line.startswith("diff --git "):
             m = re.match(r"diff --git a/(.*) b/(.*)$", line)
             cur = {"path": m.group(2) if m else line[11:], "old_path": None, "deleted": False,
-                   "added": [], "removed": [], "in_hunk": False}
+                   "new": False, "added": [], "removed": [], "in_hunk": False}
             files.append(cur)
         elif cur is None:
             continue
         elif line.startswith("deleted file mode"):
             cur["deleted"] = True
+        elif line.startswith("new file mode"):
+            cur["new"] = True
         elif line.startswith("rename from "):
             cur["old_path"] = line[len("rename from "):]
         elif line.startswith("rename to "):

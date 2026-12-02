@@ -114,6 +114,16 @@ struct DetailView: View {
                 Chip(text: t, color: t.lowercased().contains("fail") ? .red : (t.contains("build ok") ? .green : .orange))
             }
             if let r = detail.reviewer { Chip(text: "AI review: \(r.verdict)", color: r.verdict == "resolves" ? .green : .orange) }
+            if let t = detail.regressionTest {
+                switch (t.status, t.proof) {
+                case ("added", "verified"): Chip(text: "test fails before, passes after", color: .green)
+                case ("added", "not_reproducing"): Chip(text: "test does not reproduce", color: .red)
+                case ("added", "missing"): Chip(text: "test missing", color: .red)
+                case ("added", _): Chip(text: "test added, not proven", color: .orange).help("No test command is configured, so it was not run on the original code")
+                case ("not_needed", _): Chip(text: "no test needed", color: .gray).help(t.note)
+                default: Chip(text: "no regression test", color: .orange).help(t.note.isEmpty ? "The agent did not add a test that reproduces the comment" : t.note)
+                }
+            }
             if !detail.violations.isEmpty { Chip(text: "\(detail.violations.count) violation(s)", color: .red) }
             if let p = detail.policy { Chip(text: "policy: \(p.action)", color: p.action.lowercased().contains("auto") ? .green : .orange).help(p.reasons.joined(separator: "; ")) }
         }
@@ -138,6 +148,14 @@ struct DetailView: View {
     private func planCard(_ p: ItemDetail.Plan) -> some View {
         Card(title: "What the agent did") {
             Text(ReviewText.inline(p.summary)).font(.body.weight(.semibold)).lineSpacing(3).textSelection(.enabled)
+            if let s = p.scenario, !s.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("TEST SCENARIO").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                    Text(ReviewText.inline(s)).lineSpacing(2).textSelection(.enabled)
+                }
+                .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.blue.opacity(0.10), in: .rect(cornerRadius: 8))
+            }
             ForEach(Array(p.steps.enumerated()), id: \.offset) { i, step in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text("\(i + 1)").font(.caption.monospacedDigit()).frame(width: 18, height: 18)

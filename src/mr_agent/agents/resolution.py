@@ -20,7 +20,7 @@ def parse_plan(data: dict | None) -> Plan | None:
         return Plan(
             kind=data["kind"], category=Category(data["category"]), ui_signal=bool(data["ui_signal"]),
             summary=str(data["summary"]), steps=list(data["steps"]), files=list(data["files"]),
-            draft_reply=str(data["draft_reply"]),
+            draft_reply=str(data["draft_reply"]), scenario=str(data.get("scenario") or ""),
         )
     except (KeyError, ValueError, TypeError):
         return None

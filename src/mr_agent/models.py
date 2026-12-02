@@ -106,6 +106,9 @@ class Plan:
     steps: list[str]
     files: list[str]
     draft_reply: str
+    # A concrete, checkable test scenario for the comment (precondition, action, expected result before and after the
+    # fix). The coder's regression test and the UI verifier both work from it. "" = an older plan or not applicable.
+    scenario: str = ""
 
 
 @dataclass
@@ -123,6 +126,9 @@ class ValidationReport:
     # Which checks actually ran: None = not applicable (a reply) or an older report, [] = applicable but no lint/build/test
     # command is configured (nothing verified the change), else the names of the checks that ran, e.g. ["lint", "test"].
     checks_run: list[str] | None = None
+    # The regression test for the comment: {"status": added|not_possible|not_needed|undeclared, "files": [...],
+    # "note": str, "proof": verified|not_reproducing|unverified|missing|None}. None = an older report or a reply.
+    regression_test: dict | None = None
 
 
 @dataclass

@@ -9,7 +9,7 @@ from mr_agent.store import Store
 QUEUE_KEYS = {"id", "project_id", "mr_iid", "state", "category", "ui_change", "reason"}
 SHOW_KEYS = {"id", "project_id", "mr_iid", "discussion_id", "state", "ui_change", "comment", "plan", "checks",
              "reviewer", "violations", "diff", "policy", "draft_reply", "last_reason", "evidence",
-             "missing_evidence", "commit", "actions"}
+             "missing_evidence", "commit", "actions", "regression_test"}
 
 
 def j(*args):

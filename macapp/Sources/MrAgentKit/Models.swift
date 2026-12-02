@@ -34,6 +34,11 @@ public struct ItemDetail: Decodable, Equatable, Sendable {
     public struct Plan: Decodable, Equatable, Sendable {
         public let kind: String; public let category: String; public let summary: String
         public let steps: [String]; public let files: [String]
+        public let scenario: String?
+    }
+    /// Whether a test reproduces the comment: `proof` is only "verified" when it was seen failing on the original code.
+    public struct RegressionTest: Decodable, Equatable, Sendable {
+        public let status: String; public let files: [String]; public let note: String; public let proof: String?
     }
     public struct Reviewer: Decodable, Equatable, Sendable { public let verdict: String; public let notes: String }
     public struct Policy: Decodable, Equatable, Sendable { public let action: String; public let reasons: [String] }
@@ -50,6 +55,7 @@ public struct ItemDetail: Decodable, Equatable, Sendable {
     public let checks: String?
     public let reviewer: Reviewer?
     public let violations: [String]
+    public let regressionTest: RegressionTest?
     public let diff: String?
     public let policy: Policy?
     public let draftReply: String?
@@ -62,7 +68,7 @@ public struct ItemDetail: Decodable, Equatable, Sendable {
     public func can(_ action: String) -> Bool { actions.contains(action) }
 
     private enum Keys: String, CodingKey {
-        case id, projectId, mrIid, discussionId, state, uiChange, comment, plan, checks, reviewer, violations, diff
+        case id, projectId, mrIid, discussionId, state, uiChange, comment, plan, checks, reviewer, violations, regressionTest, diff
         case policy, draftReply, lastReason, evidence, missingEvidence, commit, actions
     }
 
@@ -79,6 +85,7 @@ public struct ItemDetail: Decodable, Equatable, Sendable {
         checks = try c.decodeIfPresent(String.self, forKey: .checks)
         reviewer = try c.decodeIfPresent(Reviewer.self, forKey: .reviewer)
         violations = try c.decodeIfPresent([String].self, forKey: .violations) ?? []
+        regressionTest = try c.decodeIfPresent(RegressionTest.self, forKey: .regressionTest)
         diff = try c.decodeIfPresent(String.self, forKey: .diff)
         policy = try c.decodeIfPresent(Policy.self, forKey: .policy)
         draftReply = try c.decodeIfPresent(String.self, forKey: .draftReply)

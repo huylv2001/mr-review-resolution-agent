@@ -162,6 +162,27 @@ def _checks_line(r) -> str:
     return f"\nChecks: build {build}, tests {tests}{flaky}, {size}"
 
 
+def _regression_line(r) -> str:
+    """The `show` line about the regression test; a test that was not proven is never reported as proof."""
+    t = r.regression_test
+    if not t:
+        return "Regression test: n/a"
+    status, proof, files = t.get("status"), t.get("proof"), ", ".join(t.get("files") or []) or "-"
+    note = f" ({t['note']})" if t.get("note") else ""
+    if status == "added":
+        what = {"verified": "added; FAILS on the original code, passes on the fix",
+                "not_reproducing": "added, but it also PASSES on the original code: it does not reproduce the comment",
+                "missing": "declared, but no test file is in the diff",
+                "unverified": "added, NOT verified against the original code (no test command is configured for this project)"
+                }.get(proof, "added")
+        return f"Regression test: {what}: {files}"
+    if status == "not_possible":
+        return f"Regression test: none, could not be written{note}"
+    if status == "not_needed":
+        return f"Regression test: none needed{note}"
+    return "Regression test: none (the agent did not say whether one is needed)"
+
+
 def _evidence_rows(store: Store, i: WorkItem):
     """(newest rows, platforms with no evidence for the current build, the current tip) of an item's UI evidence."""
     all_rows = store.evidence_for_item(i.id)
@@ -225,10 +246,11 @@ def _item_json(store: Store, i: WorkItem) -> dict:
         "state": i.state.value, "ui_change": bool(d and d.ui_change),
         "comment": {"author": i.comment_author or "unknown", "text": i.comment_text} if i.comment_text is not None else None,
         "plan": {"kind": plan.kind, "category": str(plan.category), "summary": plan.summary,
-                 "steps": list(plan.steps), "files": list(plan.files)} if plan else None,
+                 "steps": list(plan.steps), "files": list(plan.files), "scenario": plan.scenario} if plan else None,
         "checks": _checks_line(r).strip() if r else None,
         "reviewer": {"verdict": r.reviewer_verdict, "notes": r.reviewer_notes} if r else None,
         "violations": list(r.violations) if r else [],
+        "regression_test": r.regression_test if r else None,
         "diff": (_approved_diff(i) or r.diff) if r else None,
         "policy": {"action": d.action, "reasons": list(d.reasons)} if d else None,
         "draft_reply": finalize_reply(plan.draft_reply) if plan else None,
@@ -262,10 +284,13 @@ def show(item_id: int = typer.Argument(..., metavar="ID"),
         out.append(f"\nPlan ({i.plan.kind}, {i.plan.category}): {i.plan.summary}")
         out.append("\n".join(f"  - {s}" for s in i.plan.steps))
         out.append(f"Files: {', '.join(i.plan.files) or '-'}")
+        if i.plan.scenario:
+            out.append(f"Scenario: {i.plan.scenario}")
     if i.report:
         r = i.report
         out.append(_checks_line(r))
         out.append(f"Reviewer ({r.reviewer_verdict}): {r.reviewer_notes}")
+        out.append(_regression_line(r))
         if r.violations:
             out.append("Violations:\n" + "\n".join(f"  - {v}" for v in r.violations))
         out.append(f"\nDiff:\n{_approved_diff(i) or r.diff}")

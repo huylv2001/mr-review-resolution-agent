@@ -199,7 +199,7 @@ async def verify_mr(
             steps: list[str] = []
             plan, report = t.plan, t.report
             target = UiTarget(t.id, t.comment_text or "", plan.summary if plan else "", list(plan.files) if plan else [],
-                              report.diff if report else "")
+                              report.diff if report else "", plan.scenario if plan else "")
             visits, spend = await verify_screens(agent_runner, dev, ptarget.app_id, [target], cfg, uv, remaining, shot, steps,
                                               platform)
             spent += spend.tokens

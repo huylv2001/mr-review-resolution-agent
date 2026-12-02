@@ -16,6 +16,7 @@ import threading
 from pathlib import Path
 
 from mr_agent import worktree as wtm
+from mr_agent.ui_verify.ios_prepare import prepare_copy
 from mr_agent.validation import SANDBOX_EXEC, _check_sandbox, sandbox_profile, validation_env
 
 _SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -36,13 +37,15 @@ def kill_all() -> None:
 
 
 def make_build_copy(clone: Path, sha: str, dest: Path) -> Path:
-    """`git worktree add --detach dest sha` from the project clone. Leaves nothing behind when it fails."""
+    """`git worktree add --detach dest sha` from the project clone, made self-contained for iOS builds (see
+    ios_prepare). Leaves nothing behind when it fails."""
     if not _SHA.fullmatch(sha):
         raise ValueError(f"bad sha {sha!r}")
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     try:
         wtm._git(clone, "worktree", "add", "--detach", str(dest), sha)
+        prepare_copy(clone, dest)   # iOS: Pods and Package.resolved from the clone; a no-op for anything else
     except Exception:
         shutil.rmtree(dest, ignore_errors=True)
         wtm._git(clone, "worktree", "prune", check=False)
