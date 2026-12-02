@@ -26,6 +26,7 @@ final class AppState {
     var review: ReviewModel
     var agent: AgentModel
     var setup: SetupModel
+    var cleanup: CleanupModel
     var cliURL: URL?
     private(set) var cliPath: String
     var refreshSeconds: Int { didSet { UserDefaults.standard.set(refreshSeconds, forKey: "refreshSeconds") } }
@@ -42,6 +43,7 @@ final class AppState {
         review = ReviewModel(client: client, notifier: notifier)
         agent = AgentModel(client: client)
         setup = SetupModel(client: client)
+        cleanup = CleanupModel(client: client, notifier: notifier)
         startLoop()
     }
 
@@ -60,12 +62,14 @@ final class AppState {
         review = ReviewModel(client: client, notifier: notifier)
         agent = AgentModel(client: client)
         setup = SetupModel(client: client)
+        cleanup = CleanupModel(client: client, notifier: notifier)
         Task { await refreshAll(); await setup.load(); await setup.test() }
     }
 
     func refreshAll() async {
         await review.refresh()
         await agent.refresh()
+        await cleanup.refresh()
     }
 
     private func startLoop() {

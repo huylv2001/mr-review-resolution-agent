@@ -3,13 +3,17 @@ import MrAgentKit
 
 struct MainView: View {
     @Bindable var state: AppState
+    /// `--tab=cleanup` (review, agent, cleanup, setup, commands) opens that tab first.
+    @State private var tab = CommandLine.arguments.first(where: { $0.hasPrefix("--tab=") }).map { String($0.dropFirst(6)) } ?? "review"
 
     var body: some View {
-        TabView {
-            ReviewView(state: state).tabItem { Label("Review", systemImage: "checkmark.bubble") }
-            AgentView(state: state).tabItem { Label("Agent", systemImage: "bolt.horizontal") }
-            SetupView(state: state).tabItem { Label("Setup", systemImage: "gearshape") }
-            CommandsView().tabItem { Label("Commands", systemImage: "terminal") }
+        TabView(selection: $tab) {
+            ReviewView(state: state).tabItem { Label("Review", systemImage: "checkmark.bubble") }.tag("review")
+            AgentView(state: state).tabItem { Label("Agent", systemImage: "bolt.horizontal") }.tag("agent")
+            CleanupView(state: state).tabItem { Label("Cleanup", systemImage: "trash") }
+                .badge(state.cleanup.safeItems.count).tag("cleanup")
+            SetupView(state: state).tabItem { Label("Setup", systemImage: "gearshape") }.tag("setup")
+            CommandsView().tabItem { Label("Commands", systemImage: "terminal") }.tag("commands")
         }
         .padding(.top, 6)
     }
@@ -39,6 +43,8 @@ struct CommandsView: View {
         ("Start, stop the agent", "mr-agent start · mr-agent stop", "Agent tab"),
         ("Pause, resume", "mr-agent pause · mr-agent resume", "Agent tab"),
         ("Token usage", "mr-agent status · mr-agent cost", "Agent tab"),
+        ("List finished worktrees", "mr-agent clean --json", "Cleanup tab"),
+        ("Delete a finished worktree", "mr-agent clean --yes 129-597", "Cleanup › Delete…"),
         ("Check the setup", "mr-agent doctor", "Setup › Test connection"),
         ("Change settings", "mr-agent config show|apply", "Setup tab"),
     ]
