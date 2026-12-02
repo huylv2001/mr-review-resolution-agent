@@ -10,6 +10,7 @@ from mr_agent.config import Config, Limits, ProjectConfig, UiVerifyConfig
 from mr_agent.models import Decision, State
 from mr_agent.store import Store
 from mr_agent.ui_verify import build as build_mod
+from mr_agent.agents.runner import Spend
 from mr_agent.ui_verify.runner import tip_sha_of, verify_mr
 
 PID = 4242
@@ -40,9 +41,9 @@ class Env:
         (self.home / "worktrees").mkdir()
         git(self.clone, "worktree", "add", "-q", "--detach", str(self.home / "worktrees" / "1-7"), self.c2)
         uv = dict(enabled=True, app_id="vn.x.App", device="iPhone 17 Pro", build_cmd="make", app_path="out/App.app",
-                  max_usd=1.0, timeout_s=30)
+                  max_tokens=1000, timeout_s=30)
         uv.update(uv_kw)
-        self.cfg = Config(gitlab_url="https://gl.example.com", limits=Limits(usd_per_day=20.0),
+        self.cfg = Config(gitlab_url="https://gl.example.com", limits=Limits(tokens_per_day=20_000),
                           projects={1: ProjectConfig(local_path=str(self.clone), ui_verify=UiVerifyConfig(**uv))})
         self.store = Store(self.home / "state.db")
         self.items = [self.item("d1", self.c1), self.item("d2", self.c2)]
@@ -76,12 +77,14 @@ class Scripted:
     """An AgentRunner: for the one item in the prompt it fires a screenshot through the hook and answers."""
 
     def __init__(self, env):
-        self.env, self.calls, self.reached, self.cost = env, 0, {}, 0.2
+        self.env, self.calls, self.reached, self.cost, self.tokens = env, 0, {}, 0.2, 200
+        self.budgets = []
         self.on_call = None
         self.raise_on = None
 
-    async def run(self, prompt, options):
+    async def run(self, prompt, options, max_tokens=None, meter=None):
         self.calls += 1
+        self.budgets.append(max_tokens)
         item_id = int(re.search(r'<ui_item id="(\d+)"', prompt).group(1))
         if self.on_call:
             self.on_call(item_id)
@@ -92,7 +95,7 @@ class Scripted:
         await matcher.hooks[0]({"tool_name": "mcp__maestro__take_screenshot", "tool_input": {}}, "t", None)
         ok = self.reached.get(item_id, True)
         return {"visits": [{"item_id": item_id, "reached": ok, "screen": f"screen of {item_id}",
-                            "notes": "n", "confidence": "high"}]}, self.cost
+                            "notes": "n", "confidence": "high"}]}, Spend(tokens=self.tokens, usd=self.cost)
 
 
 @pytest.fixture
@@ -201,59 +204,49 @@ def test_settled_items_are_not_verified_again_but_failed_ones_are(env):
 
 # --- cost ---
 
-def test_cost_is_charged_on_success(env):
+def test_tokens_are_charged_on_success(env):
     env.run()
-    assert env.store.cost_today() == pytest.approx(0.4)
+    assert env.store.tokens_today() == 400 and env.store.cost_today() == pytest.approx(0.4)  # not the reserved 1000
 
 
 def test_the_budget_is_shared_between_items(env):
-    env.runner.cost = 0.7  # the first item uses 0.7 of 1.0; the second may only use the remaining 0.3
-    seen = []
-    env.runner.on_call = lambda item_id: seen.append(item_id)
+    env.runner.tokens = 700  # the first item uses 700 of 1000; the second may only use the remaining 300
     out = env.run()
-    assert [e.status for e in out] == ["ok", "ok"] and env.store.cost_today() == pytest.approx(1.4)
-    # (the scripted runner ignores its budget; the real one is capped by max_budget_usd, see the options test below)
+    assert [e.status for e in out] == ["ok", "ok"] and env.store.tokens_today() == 1400
+    # (the scripted runner ignores its cap; the real one is stopped at max_tokens, see test_runner.py)
 
 
 def test_each_agent_call_gets_the_remaining_budget(env):
-    budgets = []
-
-    class Spy(Scripted):
-        async def run(self, prompt, options):
-            budgets.append(options.max_budget_usd)
-            return await super().run(prompt, options)
-
-    env.runner = Spy(env)
-    env.runner.cost = 0.6
+    env.runner.tokens = 600
     env.run()
-    assert budgets == [pytest.approx(1.0), pytest.approx(0.4)]
+    assert env.runner.budgets == [1000, 400]
 
 
 def test_an_exhausted_budget_leaves_the_rest_not_reached(env):
-    env.runner.cost = 1.0
+    env.runner.tokens = 1000
     out = env.run()
     assert [e.status for e in out] == ["ok", "not_reached"] and "budget" in out[1].summary and env.runner.calls == 1
 
 
-def test_agent_exception_charges_the_rest_of_max_usd_and_cleans_up(env):
+def test_agent_exception_charges_the_rest_of_max_tokens_and_cleans_up(env):
     env.runner.raise_on = env.items[1].id
     out = env.run()
     assert [e.status for e in out] == ["ok", "error"] and "agent" in out[1].summary
-    assert env.store.cost_today() == pytest.approx(1.0)  # 0.2 spent + the 0.8 that was left
+    assert env.store.tokens_today() == 1000  # 200 spent + the 800 that was left
     assert env.device.calls[-1] == ("close",) and not (env.home / "ui-build" / "1" / "ios" / env.c2).exists()
 
 
-def test_timeout_charges_max_usd_and_marks_the_rest(tmp_path):
+def test_timeout_charges_max_tokens_and_marks_the_rest(tmp_path):
     env = Env(tmp_path, timeout_s=1)
 
     class Slow(Scripted):
-        async def run(self, prompt, options):
+        async def run(self, prompt, options, max_tokens=None, meter=None):
             await asyncio.sleep(5)
 
     env.runner = Slow(env)
     out = env.run()
     assert [e.status for e in out] == ["error", "error"] and all("timed out" in e.summary for e in out)
-    assert env.store.cost_today() == pytest.approx(1.0) and env.device.calls[-1] == ("close",)
+    assert env.store.tokens_today() == 1000 and env.device.calls[-1] == ("close",)
 
 
 # --- gates ---
@@ -261,7 +254,7 @@ def test_timeout_charges_max_usd_and_marks_the_rest(tmp_path):
 @pytest.mark.parametrize("setup,why", [
     (lambda e: setattr(e.cfg.projects[1].ui_verify, "enabled", False), "disabled"),
     (lambda e: e.store.set_flag("paused", "user"), "paused"),
-    (lambda e: e.store.add_cost(19.5), "budget"),
+    (lambda e: e.store.add_usage(19_500), "budget"),
 ])
 def test_disabled_paused_and_budget_return_unavailable_and_call_nothing(env, setup, why):
     setup(env)
@@ -361,21 +354,21 @@ def test_a_bad_commit_sha_never_reaches_a_path_or_a_row(env):
 
 def test_a_killed_run_is_charged_the_whole_budget(env):
     class Killed(Scripted):
-        async def run(self, prompt, options):
+        async def run(self, prompt, options, max_tokens=None, meter=None):
             raise KeyboardInterrupt  # Ctrl-C / SIGTERM turned into an exception
 
     env.runner = Killed(env)
     with pytest.raises(KeyboardInterrupt):
         env.run()
-    assert env.store.cost_today() == pytest.approx(1.0)
+    assert env.store.tokens_today() == 1000
     assert env.store.evidence_running() == []
     assert not (env.home / "ui-build" / "1" / "ios" / env.c2).exists() and env.device.calls[-1] == ("close",)
 
 
 def test_the_unused_reservation_is_refunded_on_a_normal_end(env):
-    env.runner.cost = 0.1
+    env.runner.tokens = 100
     env.run()
-    assert env.store.cost_today() == pytest.approx(0.2)  # 2 items x 0.1, not the reserved 1.0
+    assert env.store.tokens_today() == 200  # 2 items x 100, not the reserved 1000
 
 
 def test_a_live_pid_with_an_ancient_row_does_not_block_forever(env):
@@ -402,13 +395,13 @@ def after_build(env, change):
 def test_pause_during_the_build_stops_before_the_agent(env):
     out = env.run(make_device=after_build(env, lambda: env.store.set_flag("paused", "user")))
     assert [e.status for e in out] == ["unavailable", "unavailable"] and "paused" in out[0].summary
-    assert env.runner.calls == 0 and env.store.cost_today() == 0 and env.device.calls[-1] == ("close",)
+    assert env.runner.calls == 0 and env.store.tokens_today() == 0 and env.device.calls[-1] == ("close",)
 
 
 def test_a_used_up_daily_budget_during_the_build_stops_before_the_agent(env):
-    out = env.run(make_device=after_build(env, lambda: env.store.add_cost(19.5)))
+    out = env.run(make_device=after_build(env, lambda: env.store.add_usage(19_500)))
     assert [e.status for e in out] == ["unavailable", "unavailable"] and "budget" in out[0].summary
-    assert env.runner.calls == 0 and env.store.cost_today() == pytest.approx(19.5)
+    assert env.runner.calls == 0 and env.store.tokens_today() == 19_500
 
 
 def test_pause_between_items_leaves_the_rest_unavailable(env):
@@ -421,7 +414,7 @@ def test_a_timeout_keeps_the_screenshot_directory_in_the_row(tmp_path):
     env = Env(tmp_path, timeout_s=1)
 
     class ShootThenHang(Scripted):
-        async def run(self, prompt, options):
+        async def run(self, prompt, options, max_tokens=None, meter=None):
             [matcher] = options.hooks["PreToolUse"]
             await matcher.hooks[0]({"tool_name": "mcp__maestro__take_screenshot", "tool_input": {}}, "t", None)
             await asyncio.sleep(5)
@@ -452,9 +445,10 @@ def test_an_interrupt_during_the_build_kills_it_and_cleans_up(env, monkeypatch):
     assert killed and not (env.home / "ui-build" / "1" / "ios" / env.c2).exists() and env.store.evidence_running() == []
 
 
-def test_each_ui_verify_call_is_recorded_in_the_cost_log(env):
+def test_each_ui_verify_call_is_recorded_with_tokens(env):
     env.run()
     rows = env.store.calls_since(0)
+    assert [r["tokens"] for r in rows] == [200, 200]
     assert [(r["role"], r["item_id"], r["ok"]) for r in rows] == [("ui_verify", i.id, True) for i in env.items]
     assert all(r["usd"] == pytest.approx(0.2) and r["model"] == env.cfg.model for r in rows)
 
@@ -470,7 +464,7 @@ def two_platforms(env):
     android = PlatformTarget(app_id="vn.x.app", device="pixel_6", build_cmd="gradle", app_path="out/App.app",
                              image="system-images;android-35;google_apis;arm64-v8a")
     uv = env.cfg.projects[1].ui_verify
-    env.cfg.projects[1].ui_verify = UiVerifyConfig(enabled=True, max_usd=1.0, timeout_s=30,
+    env.cfg.projects[1].ui_verify = UiVerifyConfig(enabled=True, max_tokens=1000, timeout_s=30,
                                                    targets={"ios": ios, "android": android})
     return uv
 
@@ -536,9 +530,9 @@ def test_the_default_device_is_chosen_by_platform():
 def test_two_platforms_run_one_after_the_other_with_separate_budgets(env):
     two_platforms(env)
     env.run(platform="ios")
-    after_ios = env.store.cost_today()
+    after_ios = env.store.tokens_today()
     env.run(platform="android", sdk_missing=lambda: [], image_installed=lambda i: True)
-    assert env.store.cost_today() == pytest.approx(after_ios + 0.4)  # 2 items x 0.2 each, reservation refunded
+    assert env.store.tokens_today() == after_ios + 400  # 2 items x 200 each, reservation refunded
     assert {e.platform for i in env.items for e in env.store.evidence_for_item(i.id)} == {"ios", "android"}
 
 
@@ -585,3 +579,13 @@ def test_a_missing_system_image_is_unavailable_before_the_build(env):
     out = env.run(platform="android", sdk_missing=lambda: [], image_installed=lambda i: False)
     assert {e.status for e in out} == {"unavailable"} and env.builds == []
     assert 'sdkmanager "system-images;android-35;google_apis;arm64-v8a"' in out[0].summary
+
+
+def test_the_refund_goes_to_the_day_of_the_reservation(env, monkeypatch):
+    day = ["2026-12-01"]
+    monkeypatch.setattr(type(env.store), "today", staticmethod(lambda: day[0]))
+    env.runner.on_call = lambda item_id: day.__setitem__(0, "2026-12-02")  # midnight passes during the session
+    env.runner.tokens = 100
+    env.run()
+    rows = dict(env.store.conn.execute("SELECT day, tokens FROM usage").fetchall())
+    assert rows == {"2026-12-01": 200}  # reserved 1000, refunded 800 on the same day; nothing on the new day

@@ -99,8 +99,8 @@ def _gate(store: Store, cfg: Config, uv: UiVerifyConfig) -> str | None:
         return "disabled: ui_verify is not enabled for this project"
     if store.get_flag("paused"):
         return "paused: the agent is paused"
-    if store.cost_today() + uv.max_usd > cfg.limits.usd_per_day:
-        return "budget: the daily limit cannot cover another verification"
+    if store.tokens_today() + uv.max_tokens > cfg.limits.tokens_per_day:
+        return "budget: the daily token limit cannot cover another verification"
     return None
 
 
@@ -168,7 +168,8 @@ async def verify_mr(
 
     results: dict[int, tuple[str, str, list[str], str]] = {}  # item id -> (status, summary, steps, dir)
     dirs: dict[int, str] = {}  # evidence directories created so far (kept in the row even if the run fails)
-    spent = 0.0
+    spent = 0  # tokens
+    reserved_day = ""
     clone = Path(project.local_path)
     copy = home / "ui-build" / str(project_id) / platform / tip
     device: Device | None = None
@@ -183,8 +184,8 @@ async def verify_mr(
             if store.get_flag("paused"):  # `mr-agent pause` also stops a verification between items
                 results[t.id] = ("unavailable", "paused: the agent is paused", [], "")
                 continue
-            remaining = uv.max_usd - spent
-            if remaining <= 1e-6:
+            remaining = uv.max_tokens - spent
+            if remaining <= 0:
                 results[t.id] = ("not_reached", "the verification budget was used up before this item", [], "")
                 continue
             d = evidence_dir(home, t.id, tip, platform)
@@ -199,10 +200,12 @@ async def verify_mr(
             plan, report = t.plan, t.report
             target = UiTarget(t.id, t.comment_text or "", plan.summary if plan else "", list(plan.files) if plan else [],
                               report.diff if report else "")
-            visits, cost = await verify_screens(agent_runner, dev, ptarget.app_id, [target], cfg, uv, remaining, shot, steps,
+            visits, spend = await verify_screens(agent_runner, dev, ptarget.app_id, [target], cfg, uv, remaining, shot, steps,
                                               platform)
-            spent += cost
-            store.record_call(t.id, t.project_id, t.mr_iid, "ui_verify", cfg.model, cost, True)
+            spent += spend.tokens
+            store.add_cost(spend.usd)
+            store.record_call(t.id, t.project_id, t.mr_iid, "ui_verify", cfg.model, spend.usd, not spend.capped,
+                              tokens=spend.tokens)
             visit = visits[0] if visits else None
             if visit is None:
                 results[t.id] = ("not_reached", "the agent returned no result", steps, str(d))
@@ -241,18 +244,20 @@ async def verify_mr(
                 prepared = False
             if prepared:
                 # Reserve the whole budget first: a run that is killed (SIGKILL, crash, reboot) never gets to charge
-                # anything, so it is already charged `max_usd`. A normal end refunds what was not used.
-                store.add_cost(uv.max_usd)
+                # anything, so it is already charged `max_tokens`. A normal end refunds what was not used, to the day
+                # it was charged (the run may cross midnight).
+                reserved_day = store.today()
+                store.add_usage(uv.max_tokens, reserved_day)
                 try:
                     await asyncio.wait_for(session(device), uv.timeout_s)
                 except TimeoutError:
                     fail_rest("error", f"timed out after {uv.timeout_s}s")
-                    store.add_cost(max(0.0, spent - uv.max_usd))
-                except Exception as e:  # the agent or the screenshot failed: its real cost is unknown
+                    store.add_usage(max(0, spent - uv.max_tokens), reserved_day)
+                except Exception as e:  # the agent or the screenshot failed: its real usage is unknown
                     fail_rest("error", f"agent error: {type(e).__name__}: {e}")
-                    store.add_cost(max(0.0, spent - uv.max_usd))
+                    store.add_usage(max(0, spent - uv.max_tokens), reserved_day)
                 else:
-                    store.add_cost(spent - uv.max_usd)
+                    store.add_usage(spent - uv.max_tokens, reserved_day)
 
     try:
         missing = [t for t in TOOLS_BY_PLATFORM[platform] if which(t) is None]
