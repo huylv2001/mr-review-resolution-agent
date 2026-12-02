@@ -59,3 +59,21 @@ def get_item(store: Store, item_id: int) -> WorkItem:
         return store.get(item_id)
     except KeyError:
         fail(f"No item {item_id}. Run `mr-agent queue` to see the items waiting for you.")
+
+
+def print_json(doc) -> None:
+    """Print a JSON document with every string terminal-safe and known secrets redacted (the Mac app shows it as is)."""
+    import json
+
+    from mr_agent.delivery import redact
+    secrets = known_secrets()
+
+    def walk(v):
+        if isinstance(v, str):
+            return redact(terminal_safe(v), secrets)
+        if isinstance(v, list):
+            return [walk(x) for x in v]
+        if isinstance(v, dict):
+            return {k: walk(x) for k, x in v.items()}
+        return v
+    typer.echo(json.dumps(walk(doc), ensure_ascii=False))

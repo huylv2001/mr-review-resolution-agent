@@ -104,3 +104,39 @@ def test_show_json_actions_follow_the_state(home):
 def test_show_json_of_an_unknown_item_fails_with_nothing_on_stdout(home):
     r = invoke("show", "99", "--json")
     assert r.exit_code == 1 and r.stdout.strip() == "" and "No item 99" in r.stderr
+
+
+# --- status / start / stop / approve --reply-file ---
+
+def test_status_json_reports_agent_pause_tokens_and_recent_activity(home, monkeypatch):
+    from mr_agent import agent_proc
+    store, item = code_item(home)
+    store.transition(item, State.ESCALATED, "needs a human")
+    store.add_usage(1234, store.today())
+    store.set_flag("paused", "user")
+    d = j("status", "--json")
+    assert set(d) == {"running", "pid", "paused", "tokens_today", "tokens_per_day", "recent"}
+    assert d["running"] is False and d["pid"] is None and d["paused"] == "user" and d["tokens_today"] == 1234
+    assert d["tokens_per_day"] == 0  # no config in this home
+    assert d["recent"][0]["item"] == item.id and d["recent"][0]["reason"] == "needs a human"
+    monkeypatch.setattr(agent_proc, "is_mr_agent", lambda pid: True)
+    agent_proc.write_pid(home, 4242)
+    d = j("status", "--json")
+    assert d["running"] is True and d["pid"] == 4242
+
+
+def test_start_and_stop_commands(home, monkeypatch):
+    from mr_agent import agent_proc
+    monkeypatch.setattr(agent_proc, "start", lambda h, **kw: 555)
+    assert "555" in invoke("start").output
+    monkeypatch.setattr(agent_proc, "stop", lambda h, **kw: False)
+    r = invoke("stop")
+    assert r.exit_code == 0 and "not running" in r.output.lower()
+    monkeypatch.setattr(agent_proc, "stop", lambda h, **kw: True)
+    assert "stop" in invoke("stop").output.lower()
+
+    def boom(h, **kw):
+        raise agent_proc.AlreadyRunning(9)
+    monkeypatch.setattr(agent_proc, "start", boom)
+    r = invoke("start")
+    assert r.exit_code == 1 and "already running" in r.stderr.lower()

@@ -185,7 +185,20 @@ def save(cfg: Config) -> None:
                     uv.pop(name, None)
                 for platform, target in targets.items():
                     uv[platform] = {k: v for k, v in target.items() if v or k != "image"}
-    _path().write_text(tomli_w.dumps(d))
+    tmp = _path().with_name("config.toml.tmp")
+    tmp.write_text(tomli_w.dumps(d))
+    os.replace(tmp, _path())  # atomic: a crash never leaves a half-written config
+
+
+def backup() -> Path | None:
+    """Copy config.toml to config.toml.bak-<timestamp>; None when there is nothing to back up."""
+    import shutil
+    import time
+    if not _path().exists():
+        return None
+    dest = _path().with_name(f"config.toml.bak-{time.strftime('%Y%m%d-%H%M%S')}")
+    shutil.copy2(_path(), dest)
+    return dest
 
 
 RENAMED_KEYS = {  # keys of older versions: the warning says what replaces them (matched after `projects.<id>.`)

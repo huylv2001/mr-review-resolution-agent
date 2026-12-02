@@ -1047,3 +1047,32 @@ def test_show_says_when_a_configured_platform_has_no_evidence(ready):
 def _evidence_platform(store, item, platform, status):
     eid = store.evidence_start(item.id, item.commit_sha, platform, 1, 1.0)
     store.evidence_finish(eid, status, "", f"{platform} {status}", [])
+
+
+def test_approve_reply_file_marks_changed(ready, tmp_path):
+    orch, item = ready
+    f = tmp_path / "reply.txt"
+    f.write_text("Edited from a file\n")
+    r = invoke("approve", str(item.id), "--reply-file", str(f))
+    assert r.exit_code == 0, r.output
+    item = orch.store.get(item.id)
+    assert item.state == State.APPROVED and item.reply_text.startswith("Edited from a file")
+
+
+@pytest.mark.parametrize("content", ["", "   \n", "token glpat-test-token-value-0000 leaked"])
+def test_approve_reply_file_refuses_empty_or_secret_text(ready, tmp_path, content, monkeypatch):
+    orch, item = ready
+    monkeypatch.setattr("mr_agent.cli.known_secrets", lambda: ["glpat-test-token-value-0000"])
+    f = tmp_path / "reply.txt"
+    f.write_text(content)
+    r = invoke("approve", str(item.id), "--reply-file", str(f))
+    assert r.exit_code == 1 and orch.store.get(item.id).state == State.AWAITING_APPROVAL
+
+
+def test_approve_reply_file_conflicts_with_edit_reply_and_missing_file(ready, tmp_path):
+    orch, item = ready
+    f = tmp_path / "r.txt"
+    f.write_text("x")
+    assert invoke("approve", str(item.id), "--reply-file", str(f), "--edit-reply").exit_code == 1
+    assert invoke("approve", str(item.id), "--reply-file", str(tmp_path / "nope.txt")).exit_code == 1
+    assert orch.store.get(item.id).state == State.AWAITING_APPROVAL

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
 import signal
 import subprocess
@@ -12,10 +13,11 @@ from pathlib import Path
 import click
 import typer
 
-from mr_agent import config, credentials, delivery, onboarding, stack, trust, worktree as wtm
+from mr_agent import agent_proc, config, credentials, delivery, onboarding, stack, trust, worktree as wtm
 from mr_agent.agents.poteto import SandboxUnavailable, check_sandbox_support
 from mr_agent.agents.runner import SdkRunner
-from mr_agent.cli_common import LOCK_TIMEOUT_S, fail, get_item, known_secrets, locked, open_store, terminal_safe
+from mr_agent.cli_common import LOCK_TIMEOUT_S, fail, get_item, known_secrets, locked, open_store, print_json, terminal_safe
+from mr_agent.cli_config import config_app, doctor
 from mr_agent.cli_trust import audit, trust_app
 from mr_agent.config import Config, ProjectConfig
 from mr_agent.delivery import redact
@@ -37,6 +39,8 @@ FAKE_TOKEN = "fake-offline-token"
 
 app = typer.Typer(help="Resolve GitLab MR review comments, with your approval.", no_args_is_help=True)
 app.add_typer(trust_app, name="trust")
+app.add_typer(config_app, name="config")
+app.command("doctor")(doctor)
 app.command("audit")(audit)
 
 
@@ -75,10 +79,17 @@ def run(once: bool = typer.Option(False, "--once", help="Do a single pass and ex
         gl = RestGitLab(cfg.gitlab_url, token)
     ctx = Context(gl, open_store(), cfg, SdkRunner(count_cache_reads=cfg.limits.count_cache_reads), now=time.time, notify=_notify,
                   token_provider=lambda: token)
+    if not once:  # a one-off pass must neither refuse because the agent runs nor clear its pid file
+        if (other := agent_proc.read_agent(config.home())) not in (None, os.getpid()):
+            fail(f"the agent is already running (pid {other}). Stop it with `mr-agent stop` first.")
+        agent_proc.write_pid(config.home())
     try:
         asyncio.run(run_loop(ctx, once, lock=lambda: run_lock(config.home(), LOCK_TIMEOUT_S)))
     except KeyboardInterrupt:
         typer.echo("Stopped.")
+    finally:
+        if not once:
+            agent_proc.clear_pid(config.home())
 
 
 def _fake_gitlab(fixture: Path, remote: Path) -> tuple[FakeGitLab, Config]:
@@ -100,25 +111,6 @@ def _last_reasons(store: Store) -> dict[int, str]:
     return {e["item"]: e["reason"] for e in store.audit_log() if e["kind"] == "transition"}
 
 
-def _clean(value):
-    """Every string of a JSON document: terminal-safe, then with known secrets redacted (the app shows it verbatim)."""
-    secrets = known_secrets()
-
-    def walk(v):
-        if isinstance(v, str):
-            return redact(terminal_safe(v), secrets)
-        if isinstance(v, list):
-            return [walk(x) for x in v]
-        if isinstance(v, dict):
-            return {k: walk(x) for k, x in v.items()}
-        return v
-    return walk(value)
-
-
-def _print_json(doc) -> None:
-    typer.echo(json.dumps(_clean(doc), ensure_ascii=False))
-
-
 @app.command()
 def queue(json_out: bool = typer.Option(False, "--json", help="Machine-readable output (used by the Mac app).")) -> None:
     """List the items waiting for you (awaiting approval or escalated)."""
@@ -126,7 +118,7 @@ def queue(json_out: bool = typer.Option(False, "--json", help="Machine-readable 
     reasons = _last_reasons(store)
     items = store.list({State.AWAITING_APPROVAL, State.ESCALATED})
     if json_out:
-        _print_json({"paused": store.get_flag("paused") or "", "items": [
+        print_json({"paused": store.get_flag("paused") or "", "items": [
             {"id": i.id, "project_id": i.project_id, "mr_iid": i.mr_iid, "state": i.state.value,
              "category": str(i.category) if i.category else None,
              "ui_change": bool(i.decision and i.decision.ui_change), "reason": reasons.get(i.id, "")} for i in items]})
@@ -256,7 +248,7 @@ def show(item_id: int = typer.Argument(..., metavar="ID"),
     store = open_store()
     i = get_item(store, item_id)
     if json_out:
-        _print_json(_item_json(store, i))
+        print_json(_item_json(store, i))
         return
     out: list[str] = []
     out.append(f"Item {i.id}  !{i.mr_iid} (project {i.project_id})  thread {i.discussion_id}  {i.state.value}")
@@ -325,13 +317,21 @@ def _queue_notice(store: Store, item: WorkItem, kind: str, text: str | None) -> 
     return store.notice_add(item.project_id, item.mr_iid, item.discussion_id, kind, item.id, text, True)
 
 
-def _approve(store: Store, item: WorkItem, edit: bool, reply_only: bool) -> None:
+def _approve(store: Store, item: WorkItem, edit: bool, reply_only: bool, reply_file: Path | None = None) -> None:
     if not reply_only and (item.plan is None or item.plan.kind == "code_change") and not _worktree(item).exists():
         fail(f"The MR worktree for item {item.id} is missing ({_worktree(item)}). Run `mr-agent run --once` to recreate it.")
     draft = finalize_reply(item.plan.draft_reply if item.plan else "")
     text = None
-    if edit:
-        edited = click.edit(text=draft)
+    if edit or reply_file is not None:
+        if reply_file is not None:
+            try:
+                edited = reply_file.read_text()
+            except (OSError, UnicodeDecodeError) as e:
+                fail(f"Cannot read {reply_file}: {e}")
+            if not edited.strip():
+                fail("The edited reply is empty; nothing was approved.")
+        else:
+            edited = click.edit(text=draft)
         if edited is not None and edited.strip() != draft.strip():
             text = edited.strip()
             if not text.removesuffix(SIGNATURE.strip()).strip():
@@ -350,14 +350,17 @@ def _approve(store: Store, item: WorkItem, edit: bool, reply_only: bool) -> None
 @app.command()
 @locked
 def approve(item_ids: list[int] = typer.Argument(..., metavar="ID..."),
-            edit_reply: bool = typer.Option(False, "--edit-reply", help="Edit the draft reply in $EDITOR (one ID only).")) -> None:
+            edit_reply: bool = typer.Option(False, "--edit-reply", help="Edit the draft reply in $EDITOR (one ID only)."),
+            reply_file: Path | None = typer.Option(None, "--reply-file", help="Use the reply in this file instead of the draft (one ID only).")) -> None:
     """Approve the validated commit and reply of one or more items. Delivery happens in `run`; nothing is pushed here.
 
     With several IDs each item is approved on its own: one that cannot be approved is reported and skipped, the
     others still go through, and the exit code is 1 if any failed."""
     ids = list(dict.fromkeys(item_ids))
-    if edit_reply and len(ids) > 1:
-        fail("--edit-reply works on one item at a time.")
+    if (edit_reply or reply_file is not None) and len(ids) > 1:
+        fail("--edit-reply and --reply-file work on one item at a time.")
+    if edit_reply and reply_file is not None:
+        fail("Use either --edit-reply or --reply-file, not both.")
     store = open_store()
     failed: list[int] = []
     for item_id in ids:
@@ -365,7 +368,7 @@ def approve(item_ids: list[int] = typer.Argument(..., metavar="ID..."),
             item = get_item(store, item_id)
             if item.state != State.AWAITING_APPROVAL:
                 fail(f"Item {item_id} is {item.state.value}; only AWAITING_APPROVAL items can be approved.")
-            _approve(store, item, edit_reply, reply_only=False)
+            _approve(store, item, edit_reply, reply_only=False, reply_file=reply_file)
         except typer.Exit:
             failed.append(item_id)
     if len(ids) > 1:
@@ -468,6 +471,40 @@ def implement(item_id: int = typer.Argument(..., metavar="ID")) -> None:
         store.save(item)
         _move(store, item, State.PLANNED, "user chose to implement")
     typer.echo(f"Item {item.id} will be implemented on the next pass.")
+
+
+@app.command()
+def status(json_out: bool = typer.Option(False, "--json", help="Machine-readable output (used by the Mac app).")) -> None:
+    """Show whether the agent runs, whether it is paused and how many tokens it used today."""
+    store = open_store()
+    pid = agent_proc.read_agent(config.home())
+    paused = store.get_flag("paused") or ""
+    cfg = config.load()
+    limit = cfg.limits.tokens_per_day if cfg else 0
+    if json_out:
+        recent = [{"ts": e["ts"], "item": e["item"], "reason": e["reason"]}
+                  for e in reversed(store.audit_log()) if e["kind"] == "transition"][:8]
+        print_json({"running": pid is not None, "pid": pid, "paused": paused, "tokens_today": store.tokens_today(),
+                     "tokens_per_day": limit, "recent": recent})
+        return
+    typer.echo(f"Agent: {f'running (pid {pid})' if pid else 'not running'}" + (f", paused ({paused})" if paused else ""))
+    typer.echo(f"Tokens today: {store.tokens_today():,}" + (f" of {limit:,}" if limit else ""))
+
+
+@app.command()
+def start() -> None:
+    """Start `mr-agent run` in the background (log: <home>/agent.log)."""
+    try:
+        pid = agent_proc.start(config.home())
+    except agent_proc.AlreadyRunning as e:
+        fail(str(e))
+    typer.echo(f"Agent started (pid {pid}).")
+
+
+@app.command()
+def stop() -> None:
+    """Stop the background agent (it finishes cleanly, like Ctrl-C in `run`)."""
+    typer.echo("Stop requested." if agent_proc.stop(config.home()) else "The agent is not running.")
 
 
 @app.command()
