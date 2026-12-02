@@ -43,6 +43,13 @@ def missing_sdk_tools(sdk: Path | None = None) -> list[str]:
     return [name for name, path in needed.items() if not path.exists()]
 
 
+def image_installed(image: str, sdk: Path | None = None) -> bool:
+    try:
+        return image_dir(Path(sdk) if sdk else sdk_root(), image).is_dir()
+    except DeviceError:
+        return False
+
+
 def avd_name(project_id: int) -> str:
     return f"mr-agent-{project_id}"
 
@@ -82,6 +89,7 @@ class AndroidEmulator:
         self._sdk = Path(sdk) if sdk else sdk_root()
         self._timeout, self._sleep, self._clock = boot_timeout_s, sleep, clock
         self._proc: Any = None
+        self._closed = False
         self.device_id = ""
 
     def _adb(self, *args: str) -> str:
@@ -96,18 +104,33 @@ class AndroidEmulator:
                 out.append(parts[0])
         return out
 
+    def _ours(self, serial: str) -> bool:
+        """True only if the emulator behind `serial` runs our AVD."""
+        try:
+            return self._adb("-s", serial, "emu", "avd", "name").splitlines()[0].strip() == self._name
+        except (DeviceError, IndexError):
+            return False
+
+    def _check_open(self) -> None:
+        if self._closed:
+            self._stop()
+            raise DeviceError("the device was closed while it was being prepared")
+
     def _kill_leftovers(self) -> None:
+        """Kill every emulator running our AVD (a crashed run's) and wait until adb no longer lists it."""
+        killed = []
         for serial in self._serials():
-            try:
-                name = self._adb("-s", serial, "emu", "avd", "name").splitlines()[0].strip()
-            except (DeviceError, IndexError):
-                continue
-            if name == self._name:
+            if self._ours(serial):
+                killed.append(serial)
                 try:
                     self._adb("-s", serial, "emu", "kill")
                 except DeviceError:
                     pass
-        self._sleep(1.0)
+        deadline = self._clock() + 30.0
+        while killed and set(killed) & set(self._serials()):
+            if self._clock() >= deadline:
+                raise DeviceError(f"a leftover emulator ({', '.join(killed)}) did not stop in 30s")
+            self._sleep(1.0)
 
     def _free_port(self) -> int:
         busy = {int(s.split("-")[1]) for s in self._serials() if s.split("-")[1].isdigit()}
@@ -117,21 +140,28 @@ class AndroidEmulator:
         raise DeviceError("no free emulator port between 5580 and 5680")
 
     def prepare(self, artifact: Path, app_id: str) -> None:
+        self._check_open()
         if not image_dir(self._sdk, self._image).is_dir():
             raise DeviceUnavailable(f'the system image is not installed; run: sdkmanager "{self._image}"')
         emulator = str(self._sdk / "emulator" / "emulator")
-        if self._name not in self._run([emulator, "-list-avds"]).split():
-            self._run([str(self._sdk / "cmdline-tools" / "latest" / "bin" / "avdmanager"), "create", "avd",
-                       "-n", self._name, "-k", self._image, "-d", self._profile, "--force"])
         self._kill_leftovers()
+        self._check_open()
+        # Always recreate: the AVD is wiped at every start anyway, and a changed image or profile in the config (or a
+        # half-created AVD of a crashed run) must not stick.
+        self._run([str(self._sdk / "cmdline-tools" / "latest" / "bin" / "avdmanager"), "create", "avd",
+                   "-n", self._name, "-k", self._image, "-d", self._profile, "--force"])
+        self._check_open()
         port = self._free_port()
-        self.device_id = f"emulator-{port}"
         self._proc = self._start([emulator, "-avd", self._name, "-port", str(port), "-no-window", "-no-audio",
                                   "-no-boot-anim", "-no-snapshot", "-wipe-data"])
+        serial = f"emulator-{port}"
+        self._check_open()
         deadline = self._clock() + self._timeout
         while True:
+            if self._proc.poll() is not None:
+                raise DeviceError("the emulator exited before it booted (another instance of the AVD, or the port was taken)")
             try:
-                if self._adb("-s", self.device_id, "shell", "getprop", "sys.boot_completed").strip() == "1":
+                if self._adb("-s", serial, "shell", "getprop", "sys.boot_completed").strip() == "1":
                     break
             except DeviceError:
                 pass  # adb does not know the emulator yet
@@ -139,7 +169,12 @@ class AndroidEmulator:
                 self._stop()
                 raise DeviceError(f"emulator did not boot in {int(self._timeout)}s")
             self._sleep(2.0)
-        self._adb("-s", self.device_id, "install", "-r", "-t", str(artifact))
+            self._check_open()
+        if not self._ours(serial) or self._proc.poll() is not None:
+            self._stop()  # whoever answered on that port is not ours: never drive or kill it
+            raise DeviceError(f"{serial} is not ours (another emulator took the port)")
+        self.device_id = serial
+        self._adb("-s", serial, "install", "-r", "-t", str(artifact))
 
     def screenshot(self, dest: Path) -> None:
         data = self._run_bytes([str(self._sdk / "platform-tools" / "adb"), "-s", self.device_id, "exec-out", "screencap", "-p"])
@@ -152,13 +187,13 @@ class AndroidEmulator:
             self._proc.kill()
 
     def close(self) -> None:
-        if not self.device_id:
-            return
-        try:
-            self._adb("-s", self.device_id, "emu", "kill")
-            self._sleep(2.0)
-        except Exception:
-            pass
+        self._closed = True
+        if self.device_id and self._ours(self.device_id):  # never `emu kill` a serial we did not prove is ours
+            try:
+                self._adb("-s", self.device_id, "emu", "kill")
+                self._sleep(2.0)
+            except Exception:
+                pass
         try:
             self._stop()
         except Exception:

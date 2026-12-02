@@ -35,17 +35,21 @@ class Env:
         self.polls, self.boot_after, self.install_ok = 0, boot_after, install_ok
         self.procs, self.png = [], PNG
         self.now = 0.0
+        self.start_dies, self.started_as = False, "mr-agent-7"
 
     def run(self, argv):
         self.calls.append(argv)
         s = " ".join(argv)
-        if "-list-avds" in argv:
+        if "avdmanager" in argv[0]:
             return "\n".join(self.avds)
         if "avdmanager" in argv[0]:
             self.avds.append(argv[argv.index("-n") + 1])
             return ""
         if argv[1:] == ["devices"]:
             return "List of devices attached\n" + self.devices
+        if "emu" in argv and "kill" in argv:
+            self.devices = "".join(l + "\n" for l in self.devices.splitlines() if not l.startswith(argv[2]))
+            return "OK"
         if "emu" in argv and "avd" in argv:
             return self.avd_of.get(argv[2], "") + "\nOK\n"
         if "getprop" in argv:
@@ -65,6 +69,12 @@ class Env:
         self.calls.append(argv)
         p = FakeProc()
         self.procs.append(p)
+        if self.start_dies:
+            p.killed = True  # the process exits at once (AVD lock, port taken)
+        else:
+            serial = f"emulator-{argv[argv.index('-port') + 1]}"
+            self.devices += f"{serial}\tdevice\n"
+            self.avd_of.setdefault(serial, self.started_as)
         return p
 
     def sleep(self, s):
@@ -104,14 +114,11 @@ def test_a_missing_system_image_names_the_sdkmanager_command(tmp_path):
     assert env.calls == [] and env.procs == []
 
 
-def test_the_avd_is_created_when_missing_and_reused_when_present(tmp_path):
+def test_the_avd_is_created_from_the_sdk_avdmanager(tmp_path):
     env = Env(tmp_path)
     env.driver().prepare(tmp_path / "a.apk", "x")
     [create] = env.argvs("avdmanager")
     assert create[0].startswith(str(env.sdk / "cmdline-tools" / "latest" / "bin")) and "mr-agent-7" in create
-    env2 = Env(tmp_path, avds=["mr-agent-7"])
-    env2.driver().prepare(tmp_path / "a.apk", "x")
-    assert env2.argvs("avdmanager") == []
 
 
 def test_every_tool_comes_from_the_sdk_not_from_path(tmp_path):
@@ -203,3 +210,98 @@ def test_close_before_prepare_does_nothing(tmp_path):
 
 def test_android_emulator_satisfies_the_device_protocol(tmp_path):
     assert isinstance(Env(tmp_path).driver(), Device)
+
+
+# --- final review fixes ---
+
+def test_a_dead_emulator_process_fails_fast_not_after_the_boot_timeout(tmp_path):
+    env = Env(tmp_path, boot_after=10**9)
+    env.start_dies = True
+    with pytest.raises(DeviceError, match="exited"):
+        env.driver(boot_timeout_s=240).prepare(tmp_path / "a.apk", "x")
+    assert env.now < 30 and env.argvs("install") == []
+
+
+def test_a_foreign_emulator_that_took_our_port_is_never_driven_or_killed(tmp_path):
+    env = Env(tmp_path)
+    env.started_as = "Pixel_Mine"  # whoever answers on the port is not our AVD
+    with pytest.raises(DeviceError, match="not ours"):
+        env.driver().prepare(tmp_path / "a.apk", "x")
+    assert env.argvs("install") == []
+    assert not [c for c in env.calls if "kill" in c and "-s" in c]
+    assert env.procs[0].killed  # only our own process is stopped
+
+
+def test_close_does_not_kill_a_serial_that_is_not_ours(tmp_path):
+    env = Env(tmp_path)
+    d = env.driver()
+    d.prepare(tmp_path / "a.apk", "x")
+    env.avd_of[d.device_id] = "Pixel_Mine"
+    d.close()
+    assert not [c for c in env.calls if "kill" in c and "-s" in c]
+    assert env.procs[0].killed
+
+
+def test_a_failing_start_leaves_no_serial_to_kill_on_close(tmp_path):
+    env = Env(tmp_path)
+
+    def boom(argv):
+        raise OSError("no such file")
+    d = env.driver()
+    d._start = boom
+    with pytest.raises(OSError):
+        d.prepare(tmp_path / "a.apk", "x")
+    d.close()
+    assert not [c for c in env.calls if "kill" in c]
+
+
+def test_the_leftover_is_waited_for_until_it_is_gone(tmp_path):
+    env = Env(tmp_path, devices="emulator-5580\tdevice\n", avd_of={"emulator-5580": "mr-agent-7"})
+    real = env.run
+    state = {"lingering": 3}
+
+    def run(argv):
+        out = real(argv)
+        if "emu" in argv and "kill" in argv:
+            state["lingering"] = 3
+            env.devices = "emulator-5580\toffline\n"  # still listed for a while after the kill
+        if argv[1:] == ["devices"] and "offline" in env.devices:
+            state["lingering"] -= 1
+            if state["lingering"] <= 0:
+                env.devices = ""
+        return out
+    env.run = run
+    d = env.driver()
+    d._run = run
+    d.prepare(tmp_path / "a.apk", "x")
+    [start] = env.argvs("-port")
+    assert start[start.index("-port") + 1] == "5580"  # the old port was free by the time we picked one
+
+
+def test_an_offline_leftover_is_not_skipped(tmp_path):
+    env = Env(tmp_path, devices="emulator-5580\toffline\n")
+    d = env.driver()
+    d.prepare(tmp_path / "a.apk", "x")
+    assert d.device_id != "emulator-5580"  # offline entries count as busy ports
+
+
+def test_close_during_prepare_stops_the_emulator_that_prepare_goes_on_to_start(tmp_path):
+    env = Env(tmp_path)
+    d = env.driver()
+    real = env.run
+
+    def run(argv):
+        if "avdmanager" in argv[0]:
+            d.close()  # a Ctrl-C arrives while prepare is still in its first commands
+        return real(argv)
+    d._run = run
+    with pytest.raises(DeviceError, match="closed"):
+        d.prepare(tmp_path / "a.apk", "x")
+    assert env.procs == [] or env.procs[0].killed
+
+
+def test_an_existing_avd_is_recreated_so_a_changed_image_or_a_broken_avd_cannot_stick(tmp_path):
+    env = Env(tmp_path, avds=["mr-agent-7"])
+    env.driver().prepare(tmp_path / "a.apk", "x")
+    [create] = env.argvs("avdmanager")
+    assert "--force" in create

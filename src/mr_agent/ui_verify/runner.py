@@ -24,7 +24,7 @@ from mr_agent.store import Store
 from mr_agent.ui_verify.agent import UiTarget, verify_screens
 from mr_agent.ui_verify import build as _build
 from mr_agent.ui_verify.build import find_artifact, make_build_copy, remove_build_copy, run_build
-from mr_agent.ui_verify.android import AndroidEmulator, missing_sdk_tools, sdk_root
+from mr_agent.ui_verify.android import AndroidEmulator, image_installed, missing_sdk_tools, sdk_root
 from mr_agent.ui_verify.device import Device, DeviceUnavailable, IosSimulator
 from mr_agent.ui_verify.paths import evidence_dir
 
@@ -127,6 +127,7 @@ async def verify_mr(
     make_device: Callable[[int, str, PlatformTarget], Device] = _default_device,
     build: Callable[..., tuple[bool, str]] = run_build, alive: Callable[[int], bool] = _pid_alive,
     which: Callable[[str], str | None] = shutil.which, sdk_missing: Callable[[], list[str]] = missing_sdk_tools,
+    image_installed: Callable[[str], bool] = image_installed,
 ) -> list[Evidence]:
     """Verify the UI items of the MR. Returns one evidence row per verified item (or the live `running` rows when
     another verification is already going; `[]` when there is nothing to do)."""
@@ -261,6 +262,8 @@ async def verify_mr(
         elif sdk_gone:
             fail_rest("unavailable", f"missing tool: {', '.join(sdk_gone)} not found in the Android SDK ({sdk_root()}); "
                                      "install the platform-tools, emulator and cmdline-tools packages")
+        elif platform == "android" and not image_installed(ptarget.image):
+            fail_rest("unavailable", f'the system image is not installed; run: sdkmanager "{ptarget.image}"')
         else:
             await pipeline()
     except Exception as e:

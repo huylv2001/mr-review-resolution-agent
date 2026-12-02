@@ -986,3 +986,27 @@ def test_nothing_to_verify_message_names_the_platform(home, monkeypatch):
     monkeypatch.setattr(cli, "verify_mr", _platform_fake(lambda s, p: [], []))
     r = invoke("ui-verify", "7")
     assert "on ios" in r.output and "on android" in r.output
+
+
+def test_show_keeps_each_platform_visible_and_names_the_one_without_evidence(ready):
+    orch, item = ready
+    _platform_config("ios", "android")
+    _row_at = lambda platform, status: _evidence_platform(orch.store, item, platform, status)  # noqa: E731
+    _row_at("ios", "ok")
+    for _ in range(3):
+        _row_at("android", "error")
+    out = invoke("show", str(item.id)).output
+    assert "ok, ios" in out and out.count("error, android") == 3
+
+
+def test_show_says_when_a_configured_platform_has_no_evidence(ready):
+    orch, item = ready
+    _platform_config("ios", "android")
+    _evidence_platform(orch.store, item, "ios", "ok")
+    out = invoke("show", str(item.id)).output
+    assert "ok, ios" in out and "android: no evidence for the current build" in out
+
+
+def _evidence_platform(store, item, platform, status):
+    eid = store.evidence_start(item.id, item.commit_sha, platform, 1, 1.0)
+    store.evidence_finish(eid, status, "", f"{platform} {status}", [])

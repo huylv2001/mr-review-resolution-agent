@@ -521,7 +521,7 @@ def test_android_run_uses_the_android_target(env):
     two_platforms(env)
     seen = []
     env.run(platform="android", make_device=lambda pid, plat, target: seen.append((pid, plat, target)) or env.device,
-            sdk_missing=lambda: [])
+            sdk_missing=lambda: [], image_installed=lambda i: True)
     [(pid, plat, target)] = seen
     assert (pid, plat, target.build_cmd, target.app_id) == (1, "android", "gradle", "vn.x.app")
     assert env.device.calls[0][0] == "prepare" and env.device.calls[0][2] == "vn.x.app"
@@ -537,7 +537,7 @@ def test_two_platforms_run_one_after_the_other_with_separate_budgets(env):
     two_platforms(env)
     env.run(platform="ios")
     after_ios = env.store.cost_today()
-    env.run(platform="android", sdk_missing=lambda: [])
+    env.run(platform="android", sdk_missing=lambda: [], image_installed=lambda i: True)
     assert env.store.cost_today() == pytest.approx(after_ios + 0.4)  # 2 items x 0.2 each, reservation refunded
     assert {e.platform for i in env.items for e in env.store.evidence_for_item(i.id)} == {"ios", "android"}
 
@@ -545,13 +545,13 @@ def test_two_platforms_run_one_after_the_other_with_separate_budgets(env):
 @pytest.mark.parametrize("tool", ["adb", "emulator", "avdmanager"])
 def test_a_missing_android_tool_is_unavailable_before_the_build(env, tool):
     two_platforms(env)
-    out = env.run(platform="android", sdk_missing=lambda: [tool])
+    out = env.run(platform="android", sdk_missing=lambda: [tool], image_installed=lambda i: True)
     assert {e.status for e in out} == {"unavailable"} and tool in out[0].summary and env.builds == []
 
 
 def test_a_missing_maestro_is_unavailable_for_android_too(env):
     two_platforms(env)
-    out = env.run(platform="android", which=lambda n: None if n == "maestro" else "/x", sdk_missing=lambda: [])
+    out = env.run(platform="android", which=lambda n: None if n == "maestro" else "/x", sdk_missing=lambda: [], image_installed=lambda i: True)
     assert {e.status for e in out} == {"unavailable"} and "maestro" in out[0].summary
 
 
@@ -567,7 +567,7 @@ def test_a_missing_system_image_is_unavailable_with_the_fix(env):
         def close(self):
             pass
 
-    out = env.run(platform="android", make_device=lambda *a: NoImage(), sdk_missing=lambda: [])
+    out = env.run(platform="android", make_device=lambda *a: NoImage(), sdk_missing=lambda: [], image_installed=lambda i: True)
     assert {e.status for e in out} == {"unavailable"} and 'sdkmanager "system-images;android-35"' in out[0].summary
 
 
@@ -578,3 +578,10 @@ def test_an_unconfigured_platform_returns_nothing(env):
 def test_the_flat_ios_config_works_unchanged(env):
     out = env.run()
     assert [e.status for e in out] == ["ok", "ok"] and {e.platform for e in out} == {"ios"}
+
+
+def test_a_missing_system_image_is_unavailable_before_the_build(env):
+    two_platforms(env)
+    out = env.run(platform="android", sdk_missing=lambda: [], image_installed=lambda i: False)
+    assert {e.status for e in out} == {"unavailable"} and env.builds == []
+    assert 'sdkmanager "system-images;android-35;google_apis;arm64-v8a"' in out[0].summary

@@ -11,6 +11,7 @@ import tomli_w
 
 
 PLATFORMS = ("ios", "android")
+_IMAGE_ID = re.compile(r"^system-images;android-[\w.]+;[\w-]+;[\w-]+$")
 _TARGET_FIELDS = ("app_id", "device", "build_cmd", "app_path", "image")
 
 
@@ -69,6 +70,8 @@ class UiVerifyConfig:
             for name in required:
                 if not getattr(target, name):
                     raise ValueError(f"{where}{name} is required when ui_verify is enabled ({platform})")
+            if platform == "android" and not _IMAGE_ID.fullmatch(target.image):
+                raise ValueError(f"{where}image {target.image!r} is not a system-images;android-<api>;<variant>;<abi> package id")
 
 
 @dataclass

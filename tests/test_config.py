@@ -265,3 +265,9 @@ def test_unknown_keys_inside_a_platform_table_warn(home, capsys):
 
 def test_disabled_blocks_are_not_validated():
     UiVerifyConfig(enabled=False, targets={"android": PlatformTarget()}).validate()
+
+
+@pytest.mark.parametrize("image", ["x", "system-images;android-35", "system-images;android-35;a;b;c", "../x;a;b;c"])
+def test_a_malformed_android_image_id_is_rejected(image):
+    with pytest.raises(ValueError, match="image"):
+        _tables(android={**ANDROID, "image": image}).validate()

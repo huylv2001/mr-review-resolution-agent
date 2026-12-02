@@ -145,12 +145,26 @@ def _checks_line(r) -> str:
 
 def _evidence_lines(store: Store, i: WorkItem) -> list[str]:
     """The UI evidence section of `show`: newest results first, older builds marked, image paths listed."""
-    rows = store.evidence_for_item(i.id)[:3]
-    if not rows:
+    all_rows = store.evidence_for_item(i.id)
+    if not all_rows:
         return []
+    per_platform: dict[str, int] = {}
+    rows = []
+    for e in all_rows:  # newest first: keep the newest three of EACH platform, so one never hides another
+        if per_platform.get(e.platform, 0) < 3:
+            per_platform[e.platform] = per_platform.get(e.platform, 0) + 1
+            rows.append(e)
     wt = _worktree(i)
     tip = tip_sha_of(store, wt, i.project_id, i.mr_iid) if wt.exists() else None
     out: list[str] = []
+    try:
+        cfg = config.load()
+        uv = cfg.projects[i.project_id].ui_verify if cfg and i.project_id in cfg.projects else None
+    except Exception:
+        uv = None
+    for platform in (uv.resolved_targets() if uv is not None else {}):
+        if tip and not any(e.platform == platform and e.tip_sha == tip for e in all_rows):
+            out.append(f"\nUI evidence: {platform}: no evidence for the current build")
     for e in rows:
         older = " (older build)" if tip and e.tip_sha != tip else ""
         out.append(f"\nUI evidence ({e.status}, {e.platform}, build {e.tip_sha[:10]}){older}: {e.summary}")
