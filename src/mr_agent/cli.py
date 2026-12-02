@@ -13,7 +13,7 @@ from pathlib import Path
 import click
 import typer
 
-from mr_agent import agent_proc, config, credentials, delivery, onboarding, stack, trust, worktree as wtm
+from mr_agent import agent_proc, clean as cleaning, config, credentials, delivery, onboarding, stack, trust, worktree as wtm
 from mr_agent.agents.poteto import SandboxUnavailable, check_sandbox_support
 from mr_agent.agents.runner import SdkRunner
 from mr_agent.cli_common import LOCK_TIMEOUT_S, fail, get_item, known_secrets, locked, open_store, print_json, terminal_safe
@@ -505,6 +505,58 @@ def start() -> None:
 def stop() -> None:
     """Stop the background agent (it finishes cleanly, like Ctrl-C in `run`)."""
     typer.echo("Stop requested." if agent_proc.stop(config.home()) else "The agent is not running.")
+
+
+def _mb(n: int) -> str:
+    return f"{n / 1_000_000:,.0f} MB"
+
+
+@locked
+def _clean_delete(ids: list[str]) -> None:
+    store, cfg = open_store(), config.load()
+    if cfg is None:
+        fail("No configuration yet. Run `mr-agent setup`.")
+    refused = False
+    for cid in ids:
+        try:
+            cleaning.delete(store, cfg, config.home(), cid)
+            typer.echo(f"Deleted {cid}.")
+        except cleaning.CleanRefused as e:
+            typer.echo(f"Error: {e}", err=True)
+            refused = True
+    if refused:
+        raise typer.Exit(1)
+
+
+@app.command()
+def clean(ids: list[str] = typer.Argument(None, metavar="[ID...]", help="Worktree ids, like 129-597."),
+          json_out: bool = typer.Option(False, "--json", help="Machine-readable list (deletes nothing)."),
+          yes: bool = typer.Option(False, "--yes", help="Delete the named worktrees without asking.")) -> None:
+    """List finished worktrees and delete the ones you approve (never one with unsaved work)."""
+    cfg = config.load()
+    if cfg is None:
+        fail("No configuration yet. Run `mr-agent setup`.")
+    if yes:
+        if not ids:
+            fail("--yes needs the worktree ids to delete (see `mr-agent clean`).")
+        _clean_delete(list(dict.fromkeys(ids)))
+        return
+    found = cleaning.candidates(open_store(), cfg, config.home())
+    if json_out:
+        print_json({"candidates": [c.to_dict() for c in found]})
+        return
+    if ids:
+        found = [c for c in found if c.id in ids]
+    if not found:
+        typer.echo("Nothing to clean.")
+        return
+    for c in found:
+        states = ", ".join(f"{n} {s}" for s, n in c.states.items()) or "no items"
+        typer.echo(f"{c.id}  !{c.mr_iid}  {_mb(c.bytes)}  {c.kind} ({states})")
+        if not c.safe:
+            typer.echo(f"  kept: {c.reason}")
+        elif typer.confirm(f"  Delete {c.path}?", default=False):
+            _clean_delete([c.id])
 
 
 @app.command()
