@@ -32,6 +32,9 @@ final class AppState {
     var refreshSeconds: Int { didSet { UserDefaults.standard.set(refreshSeconds, forKey: "refreshSeconds") } }
     private let notifier = SystemNotifier()
     private var loop: Task<Void, Never>?
+    /// Held for the life of the app: without it macOS App Nap stretches the poll timer of a background app to minutes.
+    private let noNap = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep], reason: "Polling mr-agent for items that wait for you")
+    private var activationObserver: NSObjectProtocol?
 
     init() {
         let saved = UserDefaults.standard.string(forKey: "cliPath") ?? ""
@@ -45,6 +48,10 @@ final class AppState {
         setup = SetupModel(client: client)
         cleanup = CleanupModel(client: client)
         startLoop()
+        // Coming back to the app shows the latest list at once instead of waiting for the next poll.
+        activationObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in await self?.review.refresh(); await self?.agent.refresh() }
+        }
     }
 
     /// Applied on purpose (Apply / Return), never per keystroke: it replaces the models, so unsaved Setup edits are dropped.

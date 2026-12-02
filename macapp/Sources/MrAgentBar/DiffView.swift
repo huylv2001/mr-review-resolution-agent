@@ -12,7 +12,7 @@ struct DiffView: View {
             ForEach(files) { file in
                 VStack(spacing: 0) {
                     HStack {
-                        Text(verbatim: file.path).font(.system(size: 12, weight: .semibold, design: .monospaced)).textSelection(.enabled)
+                        Text(verbatim: file.path).font(.system(size: 12, weight: .semibold, design: .monospaced)).lineLimit(1).truncationMode(.head).textSelection(.enabled)
                         Spacer()
                         Text("+\(file.added)").foregroundStyle(.green)
                         Text("−\(file.removed)").foregroundStyle(.red)
@@ -20,14 +20,18 @@ struct DiffView: View {
                     .font(.system(size: 12, weight: .semibold))
                     .padding(.horizontal, 10).padding(.vertical, 7)
                     .background(Color.gray.opacity(0.22))
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(file.hunks) { hunk in
-                            Text(verbatim: hunk.header).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
-                                .padding(.horizontal, 10).padding(.vertical, 3)
-                                .frame(maxWidth: .infinity, alignment: .leading).background(Color.gray.opacity(0.12))
-                            ForEach(hunk.lines) { l in row(l) }
+                    // Long lines scroll sideways inside the card; they must never widen the page around it.
+                    ScrollView(.horizontal) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(file.hunks) { hunk in
+                                Text(verbatim: hunk.header).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+                                    .padding(.horizontal, 10).padding(.vertical, 3)
+                                    .frame(maxWidth: .infinity, alignment: .leading).background(Color.gray.opacity(0.12))
+                                ForEach(hunk.lines) { l in row(l) }
+                            }
                         }
                     }
+                    .frame(maxWidth: .infinity)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .clipShape(.rect(cornerRadius: 8))
