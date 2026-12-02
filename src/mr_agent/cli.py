@@ -646,6 +646,9 @@ def ui_verify(
                                      config.home(), project, mr, platform=p,
                                      item_ids=[item] if item is not None else None))
         label = f" on {p}" if p and len(configured) > 1 else ""
+        if not rows and uv is None:
+            fail(f"UI verification is not set up for project {project}: add a [projects.{project}.ui_verify] block "
+                 "to config.toml (see the README, \"UI verification\").")
         if not rows:
             typer.echo(f"Nothing to verify for !{mr}{label}: no item waits for approval with a UI change and without "
                        "evidence for the current build.")

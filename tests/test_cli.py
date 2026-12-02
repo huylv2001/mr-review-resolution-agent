@@ -587,9 +587,10 @@ def test_approve_edit_reply_needs_a_single_item(ready):
 
 # --- ui-verify ---
 
-def _uv_config(*project_ids):
-    config.save(config.Config(gitlab_url="https://gl.example.com",
-                              projects={pid: config.ProjectConfig(local_path="/x") for pid in project_ids}))
+def _uv_config(*project_ids, with_block=True):
+    config.save(config.Config(gitlab_url="https://gl.example.com", projects={
+        pid: config.ProjectConfig(local_path="/x", ui_verify=config.UiVerifyConfig() if with_block else None)
+        for pid in project_ids}))
 
 
 def _evidence(store, item, status="ok", tip=None, summary="the badge is top-left", pngs=("1.png", "2.png"), home=None):
@@ -1076,3 +1077,11 @@ def test_approve_reply_file_conflicts_with_edit_reply_and_missing_file(ready, tm
     assert invoke("approve", str(item.id), "--reply-file", str(f), "--edit-reply").exit_code == 1
     assert invoke("approve", str(item.id), "--reply-file", str(tmp_path / "nope.txt")).exit_code == 1
     assert orch.store.get(item.id).state == State.AWAITING_APPROVAL
+
+
+def test_ui_verify_says_so_when_the_project_has_no_ui_verify_block(home, monkeypatch):
+    new_item(home, kind="code_change", category=Category.null_check)
+    _uv_config(1, with_block=False)                    # a project without [projects.1.ui_verify]
+    monkeypatch.setattr(cli, "verify_mr", _fake_verify([], []))
+    r = invoke("ui-verify", "7")
+    assert r.exit_code == 1 and "not set up" in r.output and "ui_verify" in r.output and "Nothing to verify" not in r.output
