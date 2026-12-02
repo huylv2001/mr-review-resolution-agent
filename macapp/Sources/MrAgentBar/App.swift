@@ -4,6 +4,7 @@ import MrAgentKit
 import UserNotifications
 
 /// Posts macOS notifications. Only works inside a real .app bundle; `swift run` has none, so it stays silent there.
+/// Clicking one brings the app forward and opens the item it announced (see `NotificationRouter`).
 struct SystemNotifier: Notifier {
     static var available: Bool { Bundle.main.bundleURL.pathExtension == "app" }
 
@@ -12,12 +13,29 @@ struct SystemNotifier: Notifier {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
-    func notify(title: String, body: String) {
+    func notify(title: String, body: String, itemId: Int?) {
         guard Self.available, UserDefaults.standard.object(forKey: "notifyNewItems") as? Bool ?? true else { return }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
+        content.sound = .default
+        if let itemId { content.userInfo = ["itemId": itemId] }
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+    }
+}
+
+/// Receives notification clicks. Without a delegate a click only activates the app and shows nothing in particular.
+final class NotificationRouter: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
+    var onOpen: (@MainActor (Int?) -> Void)?
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        let id = response.notification.request.content.userInfo["itemId"] as? Int
+        await MainActor.run { onOpen?(id) }
+    }
+
+    /// Show the banner even while the app is in front.
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .sound]
     }
 }
 
@@ -35,6 +53,11 @@ final class AppState {
     /// Held for the life of the app: without it macOS App Nap stretches the poll timer of a background app to minutes.
     private let noNap = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep], reason: "Polling mr-agent for items that wait for you")
     private var activationObserver: NSObjectProtocol?
+    private let router = NotificationRouter()
+    /// The selected tab; set by `--tab=` at launch and by a notification click.
+    var tab = CommandLine.arguments.first(where: { $0.hasPrefix("--tab=") }).map { String($0.dropFirst(6)) } ?? "review"
+    /// Opens the main window when it was closed; set by the window itself the first time it appears.
+    var openMainWindow: (() -> Void)?
 
     init() {
         let saved = UserDefaults.standard.string(forKey: "cliPath") ?? ""
@@ -47,6 +70,10 @@ final class AppState {
         agent = AgentModel(client: client)
         setup = SetupModel(client: client)
         cleanup = CleanupModel(client: client)
+        if SystemNotifier.available {
+            UNUserNotificationCenter.current().delegate = router
+            router.onOpen = { [weak self] id in self?.open(item: id) }
+        }
         startLoop()
         // Coming back to the app shows the latest list at once instead of waiting for the next poll.
         activationObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -71,6 +98,13 @@ final class AppState {
         setup = SetupModel(client: client)
         cleanup = CleanupModel(client: client)
         Task { await refreshAll(); await setup.load(); await setup.test() }
+    }
+
+    /// A notification was clicked: show the window on the Review tab with that item open.
+    func open(item id: Int?) {
+        tab = "review"
+        showMainWindow { openMainWindow?() }
+        if let id { Task { await review.select(id) } }
     }
 
     func refreshAll() async {
@@ -122,11 +156,13 @@ struct BarLabel: View {
 @main
 struct MrAgentBarApp: App {
     @State private var state = AppState()
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
         WindowGroup("mr-agent", id: "main") {
             MainView(state: state)
                 .frame(minWidth: 880, minHeight: 600)
+                .onAppear { state.openMainWindow = { openWindow(id: "main") } }
         }
 
         MenuBarExtra {

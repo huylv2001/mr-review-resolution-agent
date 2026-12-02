@@ -3,11 +3,10 @@ import MrAgentKit
 
 struct MainView: View {
     @Bindable var state: AppState
-    /// `--tab=cleanup` (review, agent, cleanup, setup, commands) opens that tab first.
-    @State private var tab = CommandLine.arguments.first(where: { $0.hasPrefix("--tab=") }).map { String($0.dropFirst(6)) } ?? "review"
+    /// `--tab=cleanup` (review, agent, cleanup, setup, commands) opens that tab first; a notification click picks Review.
 
     var body: some View {
-        TabView(selection: $tab) {
+        TabView(selection: $state.tab) {
             ReviewView(state: state).tabItem { Label("Review", systemImage: "checkmark.bubble") }.tag("review")
             AgentView(state: state).tabItem { Label("Agent", systemImage: "bolt.horizontal") }.tag("agent")
             CleanupView(state: state).tabItem { Label("Cleanup", systemImage: "trash") }

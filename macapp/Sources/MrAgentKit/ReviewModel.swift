@@ -2,7 +2,12 @@ import Foundation
 import Observation
 
 public protocol Notifier: Sendable {
-    func notify(title: String, body: String)
+    /// `itemId` is what clicking the notification should open in the app.
+    func notify(title: String, body: String, itemId: Int?)
+}
+
+public extension Notifier {
+    func notify(title: String, body: String) { notify(title: title, body: body, itemId: nil) }
 }
 
 /// The items to announce: those whose id was not in the previous list. The first load (previous == nil) announces nothing.
@@ -50,7 +55,7 @@ public final class ReviewModel {
             if let f = focus { await select(f) }   // the open detail always matches what Approve would act on
             for i in fresh {
                 notifier.notify(title: i.isEscalated ? "!\(i.mrIid) needs you" : "!\(i.mrIid) is ready for approval",
-                                body: i.reason.isEmpty ? "Item \(i.id)" : "Item \(i.id): \(i.reason)")
+                                body: i.reason.isEmpty ? "Item \(i.id)" : "Item \(i.id): \(i.reason)", itemId: i.id)
             }
         } catch {
             banner = error.localizedDescription; bannerFromRefresh = true   // keep the last good list

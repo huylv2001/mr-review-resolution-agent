@@ -6,7 +6,10 @@ final class RecordingNotifier: Notifier, @unchecked Sendable {
     private let lock = NSLock()
     private var _sent: [(String, String)] = []
     var sent: [(String, String)] { lock.lock(); defer { lock.unlock() }; return _sent }
+    private var _ids: [Int?] = []
+    var itemIds: [Int?] { lock.lock(); defer { lock.unlock() }; return _ids }
     func notify(title: String, body: String) { lock.lock(); _sent.append((title, body)); lock.unlock() }
+    func notify(title: String, body: String, itemId: Int?) { lock.lock(); _sent.append((title, body)); _ids.append(itemId); lock.unlock() }
 }
 
 func queueJSON(_ ids: [Int], paused: String = "") -> String {
@@ -47,6 +50,7 @@ func queueJSON(_ ids: [Int], paused: String = "") -> String {
         s.queue = [1, 2, 3]
         await m.refresh(); await m.refresh()
         #expect(n.sent.count == 1 && n.sent[0].0.contains("!503"))
+        #expect(n.itemIds == [3])   // the notification knows which item to open when it is clicked
         s.queue = [1, 2]; await m.refresh()
         s.queue = [1, 2, 3]; await m.refresh()
         #expect(n.sent.count == 2)   // it left and came back
