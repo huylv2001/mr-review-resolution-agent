@@ -837,3 +837,14 @@ def test_a_note_with_a_mention_is_refused_before_anything_is_changed(home):
     r = invoke("skip", str(item.id), "--note", "ask @bob")
     assert r.exit_code == 1 and "mention" in r.output
     assert store.get(item.id).state == State.AWAITING_APPROVAL and store.notices_list() == []
+
+
+def test_trust_listing_shows_how_many_auto_delivered_items_were_not_counted(home):
+    store = Store(home / "state.db")
+    for i in range(3):
+        trust.record(store, i + 1, "rename_typo", True, f"mr{i}", source="auto")
+    trust.record(store, 10, "rename_typo", True, "mr9")
+    r = invoke("trust")
+    assert r.exit_code == 0 and "AUTO" in r.output and "auto-delivered" in r.output
+    line = next(l for l in r.output.splitlines() if l.startswith("rename_typo"))
+    assert "3" in line.split()  # the AUTO column

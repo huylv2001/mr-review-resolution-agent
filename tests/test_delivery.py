@@ -744,3 +744,19 @@ def test_reply_only_items_write_no_ci_evidence(env):
                                  (env.item.id,)).fetchone()
     assert row[0] is None  # a reply has no CI: not evidence of a green pipeline
 
+
+
+# --- trust evidence source ---
+
+def _source(env):
+    return env.store.conn.execute("SELECT source FROM trust_evidence WHERE item_id=?", (env.item.id,)).fetchone()[0]
+
+
+def test_approve_records_a_human_source_by_default(env):
+    env.approve()
+    assert _source(env) == "human"
+
+
+def test_approve_can_record_an_automatic_source(env):
+    env.item = delivery.approve(env.store, env.item, None, env.wt, source="auto")
+    assert _source(env) == "auto"

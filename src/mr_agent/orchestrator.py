@@ -306,7 +306,7 @@ def _decide(ctx, project, wt, item: WorkItem, report: ValidationReport) -> None:
         ctx.notify(f"mr-agent: !{item.mr_iid} thread {item.discussion_id} awaiting approval (item {item.id})")
         return
     store.audit("auto_deliver", {"item": item.id, "reason": reason})
-    delivery.approve(store, item, reply_text=item.plan.draft_reply, wt=wt)
+    delivery.approve(store, item, reply_text=item.plan.draft_reply, wt=wt, source="auto")
 
 
 def _policy_cfg(cfg: Config, project: ProjectConfig) -> PolicyConfig:

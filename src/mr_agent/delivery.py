@@ -40,8 +40,10 @@ _NO_DIFF_HASH = hashlib.sha256(b"").hexdigest()
 
 
 def approve(store: Store, item: WorkItem, reply_text: str | None, wt: Path, reply_only: bool = False,
-            notify: Callable[[str], None] | None = None) -> WorkItem:
+            notify: Callable[[str], None] | None = None, source: str = "human") -> WorkItem:
     """Record what the human approved: the final reply and the item's own validated commit.
+
+    `source` is "human" for an approval by the user and "auto" for an automatic delivery (trust evidence only).
 
     `reply_text` None keeps the draft. The diff hash covers base_sha..approved_sha, commit to commit.
     Reply-only items (a non code_change plan, or `reply_only=True` when the user chose to just reply) approve no
@@ -67,7 +69,8 @@ def approve(store: Store, item: WorkItem, reply_text: str | None, wt: Path, repl
     store.transition(item, State.APPROVED, "approved")
     category = str(item.category or (item.plan.category if item.plan else None) or "other")
     edited = final != draft
-    trust.record(store, item.id, category, approved_unchanged=not (edited or diff_rejected), mr_key=_mr_key(item))
+    trust.record(store, item.id, category, approved_unchanged=not (edited or diff_rejected), mr_key=_mr_key(item),
+                 source=source)
     if diff_rejected or edited:
         trust.demote(store, category, "diff_rejected" if diff_rejected else "edited", notify=notify)
     return item

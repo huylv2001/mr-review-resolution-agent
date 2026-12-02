@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS trust_levels (
 CREATE TABLE IF NOT EXISTS trust_evidence (
   item_id INTEGER PRIMARY KEY, category TEXT NOT NULL, mr_key TEXT NOT NULL,
   approved_unchanged INTEGER NOT NULL, ci_green_first_try INTEGER,
-  reopened INTEGER, reverted INTEGER, created_at REAL NOT NULL
+  reopened INTEGER, reverted INTEGER, created_at REAL NOT NULL,
+  source TEXT NOT NULL DEFAULT 'human'
 );
 """
 
@@ -47,6 +48,10 @@ class Eligibility:
 
 def _init(store: Store) -> None:
     store.conn.executescript(_SCHEMA)
+    cols = {r["name"] for r in store.conn.execute("PRAGMA table_info(trust_evidence)")}
+    if "source" not in cols:  # a database from before the evidence knew who approved: those were all human approvals
+        store.conn.execute("ALTER TABLE trust_evidence ADD COLUMN source TEXT NOT NULL DEFAULT 'human'")
+        store.conn.commit()
 
 
 def _now(now: float | None) -> float:
@@ -64,14 +69,16 @@ def level(store: Store, category: str) -> int:
 
 
 def record(store: Store, item_id: int, category: str, approved_unchanged: bool, mr_key: str,
-           now: float | None = None) -> None:
+           now: float | None = None, source: Literal["human", "auto"] = "human") -> None:
+    """Evidence of one delivered item. `source` is who approved it: only `human` rows can extend a promotion streak."""
     _init(store)
     with store.conn:
         store.conn.execute(
-            "INSERT INTO trust_evidence (item_id, category, mr_key, approved_unchanged, created_at)"
-            " VALUES (?,?,?,?,?) ON CONFLICT(item_id) DO UPDATE SET"
-            " category=excluded.category, mr_key=excluded.mr_key, approved_unchanged=excluded.approved_unchanged",
-            (item_id, str(category), mr_key, int(approved_unchanged), _now(now)))
+            "INSERT INTO trust_evidence (item_id, category, mr_key, approved_unchanged, created_at, source)"
+            " VALUES (?,?,?,?,?,?) ON CONFLICT(item_id) DO UPDATE SET"
+            " category=excluded.category, mr_key=excluded.mr_key, approved_unchanged=excluded.approved_unchanged,"
+            " source=excluded.source",
+            (item_id, str(category), mr_key, int(approved_unchanged), _now(now), source))
 
 
 def mark(store: Store, item_id: int, field: Literal["ci_green_first_try", "reopened", "reverted"],
@@ -99,9 +106,13 @@ def eligibility(store: Store, category: str, now: float | None = None) -> Eligib
         "SELECT * FROM trust_evidence WHERE category=? AND created_at>? ORDER BY created_at DESC, item_id DESC",
         (category, reset_at)).fetchall()
     streak = []
+    auto_delivered = 0  # clean, but nobody reviewed them: they neither extend nor break the streak
     for row in rows:
         if not row["approved_unchanged"] or row["reopened"] or row["reverted"]:
-            break
+            break  # bad evidence counts whoever approved it
+        if row["source"] == "auto":
+            auto_delivered += 1
+            continue
         streak.append(row)
 
     need_n, need_days = _THRESHOLDS[nxt]
@@ -124,7 +135,7 @@ def eligibility(store: Store, category: str, now: float | None = None) -> Eligib
         have = "no CI data" if ci_rate is None else f"{ci_rate:.0%}"
         missing.append(f"first-try green CI rate >= {MIN_CI_RATE:.0%} (have {have})")
     stats = {"streak": len(streak), "mrs": mrs, "span_days": span_days, "ci_green_rate": ci_rate,
-             "reopen_revert_14d": recent_flags}
+             "reopen_revert_14d": recent_flags, "auto_delivered": auto_delivered}
     return Eligibility(not missing, nxt, missing, stats)
 
 

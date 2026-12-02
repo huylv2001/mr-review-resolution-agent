@@ -869,3 +869,21 @@ def test_a_failed_agent_call_is_recorded_as_charged_in_full(make_orch):
     o.run_once()
     [row] = o.store.calls_since(0)
     assert row["role"] == "plan" and row["ok"] is False and row["usd"] == pytest.approx(o.cfg.limits.usd_per_call)
+
+
+# --- trust evidence source ---
+
+def test_an_auto_delivered_item_is_recorded_as_auto(make_orch):
+    o = make_orch()
+    set_level(o.store, "null_check", 2)  # L2: null_check may be delivered without approval
+    o.run_once()
+    item = o.item("d1")
+    assert item.state in (State.AWAITING_CI, State.DONE, State.ESCALATED)  # it was delivered, nobody approved it
+    assert o.store.conn.execute("SELECT source FROM trust_evidence WHERE item_id=?", (item.id,)).fetchone()[0] == "auto"
+
+
+def test_a_human_approval_is_recorded_as_human(orch):
+    orch.run_once()
+    item = delivery.approve(orch.store, orch.item("d1"), None, orch.wt)
+    assert orch.store.conn.execute("SELECT source FROM trust_evidence WHERE item_id=?",
+                                   (item.id,)).fetchone()[0] == "human"

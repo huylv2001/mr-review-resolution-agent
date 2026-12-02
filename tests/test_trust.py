@@ -125,3 +125,63 @@ def test_a_code_category_still_needs_ci_data(store):
     fill(store, 20, ci=None)
     e = trust.eligibility(store, CAT, now=T0 + DAY)
     assert not e.eligible and any("CI" in m for m in e.missing)
+
+
+# --- evidence source: who approved ---
+
+def _source(store, item_id):
+    return store.conn.execute("SELECT source FROM trust_evidence WHERE item_id=?", (item_id,)).fetchone()[0]
+
+
+def test_record_stores_the_source_and_defaults_to_human(store):
+    trust.record(store, 1, CAT, True, "mr1", now=T0)
+    trust.record(store, 2, CAT, True, "mr2", now=T0 + 1, source="auto")
+    assert (_source(store, 1), _source(store, 2)) == ("human", "auto")
+
+
+def test_auto_rows_do_not_extend_the_streak(store):
+    fill(store, 10)
+    for i in range(10):
+        trust.record(store, 100 + i, CAT, True, f"mr{i % 3}", now=T0 + 10_000 + i, source="auto")
+        trust.mark(store, 100 + i, "ci_green_first_try", True)
+    e = trust.eligibility(store, CAT, now=T0 + DAY)
+    assert e.stats["streak"] == 10 and not e.eligible
+
+
+def test_auto_rows_neither_extend_nor_break_a_clean_streak(store):
+    fill(store, 20)
+    for i in range(5):  # newer than every human row, so the loop meets them first
+        trust.record(store, 100 + i, CAT, True, "mr0", now=T0 + 10_000 + i, source="auto")
+    e = trust.eligibility(store, CAT, now=T0 + DAY)
+    assert e.eligible and e.stats["streak"] == 20 and e.stats["auto_delivered"] == 5
+
+
+def test_a_reopened_or_reverted_auto_row_breaks_the_streak(store):
+    fill(store, 20)
+    trust.record(store, 100, CAT, True, "mr0", now=T0 + 10_000, source="auto")
+    trust.mark(store, 100, "reopened", True)  # the unreviewed work turned out wrong
+    e = trust.eligibility(store, CAT, now=T0 + DAY)
+    assert not e.eligible and e.stats["streak"] == 0
+
+
+def test_an_edited_auto_row_breaks_the_streak(store):
+    fill(store, 20)
+    trust.record(store, 100, CAT, False, "mr0", now=T0 + 10_000, source="auto")
+    assert trust.eligibility(store, CAT, now=T0 + DAY).stats["streak"] == 0
+
+
+def test_stats_report_zero_auto_delivered_when_there_are_none(store):
+    fill(store, 3)
+    assert trust.eligibility(store, CAT, now=T0 + DAY).stats["auto_delivered"] == 0
+
+
+def test_a_database_without_the_source_column_is_migrated(store):
+    store.conn.executescript("""
+        CREATE TABLE trust_evidence (item_id INTEGER PRIMARY KEY, category TEXT NOT NULL, mr_key TEXT NOT NULL,
+          approved_unchanged INTEGER NOT NULL, ci_green_first_try INTEGER, reopened INTEGER, reverted INTEGER,
+          created_at REAL NOT NULL);
+        INSERT INTO trust_evidence VALUES (1, 'rename_typo', 'mr1', 1, 1, NULL, NULL, 1000000.0);""")
+    e = trust.eligibility(store, CAT, now=T0 + DAY)  # opens the table and migrates it
+    assert e.stats["streak"] == 1 and _source(store, 1) == "human"
+    trust.record(store, 2, CAT, True, "mr2", now=T0 + 5, source="auto")  # and the new column is writable
+    assert _source(store, 2) == "auto"
