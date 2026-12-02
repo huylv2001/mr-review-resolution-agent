@@ -94,6 +94,8 @@ import Testing
         let env = ProcessRunner.defaultEnvironment(["HOME": "/Users/x", "SECRET_OTHER": "no", "MR_AGENT_HOME": "/h", "PATH": "/evil"])
         #expect(env["HOME"] == "/Users/x" && env["MR_AGENT_HOME"] == "/h" && env["SECRET_OTHER"] == nil)
         #expect(env["PATH"]!.hasPrefix("/opt/homebrew/bin"))
+        #expect(env["PATH"]!.split(separator: ":").contains("/Users/x/.maestro/bin"))   // the maestro installer's folder, not on a Finder app's PATH
+        #expect(!env["PATH"]!.contains("/evil"))
     }
 }
 

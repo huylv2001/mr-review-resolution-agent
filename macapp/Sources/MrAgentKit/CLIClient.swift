@@ -35,7 +35,9 @@ public struct ProcessRunner: CommandRunner {
 
     /// What the CLI needs from the app's own environment (a Finder-launched app has no shell profile).
     public static func defaultEnvironment(_ source: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
-        var env = ["PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"]
+        var path = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        if let home = source["HOME"] { path += ":\(home)/.maestro/bin" }   // where the maestro installer puts it (UI verification)
+        var env = ["PATH": path]
         for key in ["HOME", "USER", "LANG", "TMPDIR", "MR_AGENT_HOME", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"] {
             if let v = source[key] { env[key] = v }
         }
