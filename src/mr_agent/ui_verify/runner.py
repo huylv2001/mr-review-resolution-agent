@@ -17,7 +17,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from mr_agent import worktree as wtm
-from mr_agent.config import Config, UiVerifyConfig
+from mr_agent.config import Config, PlatformTarget, UiVerifyConfig
 from mr_agent.agents.runner import AgentRunner
 from mr_agent.models import Evidence, State, WorkItem
 from mr_agent.store import Store
@@ -31,7 +31,7 @@ _HEX40 = re.compile(r"^[0-9a-f]{40}$")
 _WAITING = {State.AWAITING_APPROVAL, State.APPROVED}
 _SETTLED = ("ok", "not_reached")
 SUMMARY_CHARS = 300
-_TOOLS = ("maestro", "xcrun")
+TOOLS_BY_PLATFORM = {"ios": ("maestro", "xcrun"), "android": ("maestro",)}
 _MARGIN_S = 600  # slack on top of build + session time before a `running` row counts as stale (a recycled pid)
 
 
@@ -45,8 +45,8 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
-def _default_device(project_id: int, uv: UiVerifyConfig) -> Device:
-    return IosSimulator(project_id, uv.device)
+def _default_device(project_id: int, platform: str, target: PlatformTarget) -> Device:
+    return IosSimulator(project_id, target.device)
 
 
 def tip_sha_of(store: Store, wt: Path, project_id: int, mr_iid: int) -> str | None:
@@ -64,7 +64,8 @@ def tip_sha_of(store: Store, wt: Path, project_id: int, mr_iid: int) -> str | No
     return None
 
 
-def _targets(store: Store, wt: Path, project_id: int, mr_iid: int, tip: str, item_ids: list[int] | None) -> list[WorkItem]:
+def _targets(store: Store, wt: Path, project_id: int, mr_iid: int, tip: str, item_ids: list[int] | None,
+             platform: str) -> list[WorkItem]:
     out = []
     for i in store.list():
         if (i.project_id, i.mr_iid) != (project_id, mr_iid) or i.state != State.AWAITING_APPROVAL:
@@ -75,18 +76,18 @@ def _targets(store: Store, wt: Path, project_id: int, mr_iid: int, tip: str, ite
             continue
         if item_ids is not None and i.id not in item_ids:
             continue
-        if any(e.tip_sha == tip and e.status in _SETTLED for e in store.evidence_for_item(i.id)):
+        if any(e.tip_sha == tip and e.platform == platform and e.status in _SETTLED for e in store.evidence_for_item(i.id)):
             continue
         out.append(i)
     return out
 
 
-def pending_items(store: Store, home: Path, project_id: int, mr_iid: int,
+def pending_items(store: Store, home: Path, project_id: int, mr_iid: int, platform: str,
                   item_ids: list[int] | None = None) -> list[WorkItem]:
-    """The items `verify_mr` would verify now (empty when the MR has no usable tip)."""
+    """The items `verify_mr` would verify now on `platform` (empty when the MR has no usable tip)."""
     wt = Path(home) / "worktrees" / f"{project_id}-{mr_iid}"
     tip = tip_sha_of(store, wt, project_id, mr_iid)
-    return [] if tip is None else _targets(store, wt, project_id, mr_iid, tip, item_ids)
+    return [] if tip is None else _targets(store, wt, project_id, mr_iid, tip, item_ids, platform)
 
 
 def _gate(store: Store, cfg: Config, uv: UiVerifyConfig) -> str | None:
@@ -119,8 +120,8 @@ def _latest(store: Store, item: WorkItem) -> Evidence:
 
 async def verify_mr(
     store: Store, cfg: Config, agent_runner: AgentRunner, home: Path, project_id: int, mr_iid: int, *,
-    item_ids: list[int] | None = None, now: Callable[[], float] = time.time,
-    make_device: Callable[[int, UiVerifyConfig], Device] = _default_device,
+    platform: str | None = None, item_ids: list[int] | None = None, now: Callable[[], float] = time.time,
+    make_device: Callable[[int, str, PlatformTarget], Device] = _default_device,
     build: Callable[..., tuple[bool, str]] = run_build, alive: Callable[[int], bool] = _pid_alive,
     which: Callable[[str], str | None] = shutil.which,
 ) -> list[Evidence]:
@@ -130,23 +131,31 @@ async def verify_mr(
     uv = project.ui_verify if project else None
     if uv is None:
         return []
+    configured = uv.resolved_targets()
+    if platform is None:
+        if len(configured) != 1:
+            raise ValueError("this project verifies several platforms: say which one")
+        platform = next(iter(configured))
+    if platform not in configured:
+        return []
+    ptarget = configured[platform]
     home = Path(home)
     wt = home / "worktrees" / f"{project_id}-{mr_iid}"
     tip = tip_sha_of(store, wt, project_id, mr_iid)
     if tip is None:
         return []
-    targets = _targets(store, wt, project_id, mr_iid, tip, item_ids)
+    targets = _targets(store, wt, project_id, mr_iid, tip, item_ids, platform)
     if not targets:
         return []
 
     gate = _gate(store, cfg, uv)
     if gate:
         for t in targets:
-            _record(store, t, tip, uv.platform, "unavailable", gate, now())
+            _record(store, t, tip, platform, "unavailable", gate, now())
         store.audit("ui_verify_done", {"project": project_id, "mr": mr_iid, "tip": tip, "unavailable": gate})
         return [_latest(store, t) for t in targets]
 
-    ids = store.evidence_claim([t.id for t in targets], tip, uv.platform, os.getpid(), now(), alive,
+    ids = store.evidence_claim([t.id for t in targets], tip, platform, os.getpid(), now(), alive,
                                max_age_s=uv.build_timeout_s + uv.timeout_s + _MARGIN_S)
     if ids is None:  # another verification is live: the claim is atomic, so two starters cannot both win
         return store.evidence_running()
@@ -157,7 +166,7 @@ async def verify_mr(
     dirs: dict[int, str] = {}  # evidence directories created so far (kept in the row even if the run fails)
     spent = 0.0
     clone = Path(project.local_path)
-    copy = home / "ui-build" / str(project_id) / tip
+    copy = home / "ui-build" / str(project_id) / platform / tip
     device: Device | None = None
 
     def fail_rest(status: str, summary: str) -> None:
@@ -174,7 +183,7 @@ async def verify_mr(
             if remaining <= 1e-6:
                 results[t.id] = ("not_reached", "the verification budget was used up before this item", [], "")
                 continue
-            d = evidence_dir(home, t.id, tip)
+            d = evidence_dir(home, t.id, tip, platform)
             dirs[t.id] = str(d)
             count = [0]
 
@@ -186,7 +195,7 @@ async def verify_mr(
             plan, report = t.plan, t.report
             target = UiTarget(t.id, t.comment_text or "", plan.summary if plan else "", list(plan.files) if plan else [],
                               report.diff if report else "")
-            visits, cost = await verify_screens(agent_runner, dev, uv.app_id, [target], cfg, uv, remaining, shot, steps)
+            visits, cost = await verify_screens(agent_runner, dev, ptarget.app_id, [target], cfg, uv, remaining, shot, steps)
             spent += cost
             store.record_call(t.id, t.project_id, t.mr_iid, "ui_verify", cfg.model, cost, True)
             visit = visits[0] if visits else None
@@ -206,16 +215,16 @@ async def verify_mr(
         await asyncio.to_thread(make_build_copy, clone, tip, copy)
         build_dir = home / "ui-build-cache" / str(project_id)
         build_dir.mkdir(parents=True, exist_ok=True)
-        ok, tail = await asyncio.to_thread(build, copy, uv.build_cmd, build_dir, tip, uv.device, uv.build_timeout_s)
+        ok, tail = await asyncio.to_thread(build, copy, ptarget.build_cmd, build_dir, tip, ptarget.device, uv.build_timeout_s)
         if not ok:
             fail_rest("error", f"build failed: {tail.strip()[-200:]}")
-        elif (artifact := find_artifact(copy, uv.app_path)) is None:
-            fail_rest("error", f"the build produced no artifact at {uv.app_path}")
+        elif (artifact := find_artifact(copy, ptarget.app_path)) is None:
+            fail_rest("error", f"the build produced no artifact at {ptarget.app_path}")
         else:
-            device = make_device(project_id, uv)
+            device = make_device(project_id, platform, ptarget)
             prepared = True
             try:
-                await asyncio.to_thread(device.prepare, artifact, uv.app_id)
+                await asyncio.to_thread(device.prepare, artifact, ptarget.app_id)
             except Exception as e:
                 fail_rest("error", f"device: {e}")
                 prepared = False
@@ -238,7 +247,7 @@ async def verify_mr(
                     store.add_cost(spent - uv.max_usd)
 
     try:
-        if (missing := [t for t in _TOOLS if which(t) is None]):
+        if (missing := [t for t in TOOLS_BY_PLATFORM[platform] if which(t) is None]):
             fail_rest("unavailable", f"missing tool: {', '.join(missing)} is not on PATH")
         else:
             await pipeline()
