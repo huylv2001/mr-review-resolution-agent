@@ -319,12 +319,20 @@ Done by the next `mr-agent run` pass, in this order, each step idempotent:
    reply for secrets.
 3. Pushes **exactly the approved SHA** as a fast-forward of the source branch (never `HEAD`, never
    force).
-4. Waits for the GitLab pipeline of that commit (a pipeline that never appears is accepted only after a
-   180 s grace period). Red or canceled CI escalates the item and demotes the category; the commit stays
-   on the branch and nothing is replied or resolved.
+4. Waits for the GitLab pipeline of that commit. Only a **successful** pipeline counts as green. Red or
+   canceled CI escalates the item and demotes the category; the commit stays on the branch and nothing is
+   replied or resolved. If no pipeline appears within a 180 s grace period, or the pipeline was `skipped`,
+   there is **no CI result**: with `ci_required = true` (the default) the item is escalated ("no CI result for
+   the pushed commit") and nothing is posted; with `ci_required = false` (a project without CI) it is
+   delivered, but the evidence stays unknown, never green.
 5. Replies (signed `— 🤖 drafted by mr-agent`) and resolves the thread.
 
-Reply-only items (questions, `mr-agent reply`) skip the push and CI steps.
+Reply-only items (questions, `mr-agent reply`) skip the push and CI steps and write no CI evidence.
+
+If GitLab is unreachable (or answers 5xx) while `mr-agent run` is going, the agent does not stop: it notifies you once
+("GitLab is unreachable or failing"), waits longer after each failed pass (`poll_seconds`, doubling, at most 10 minutes),
+and notifies you once when it recovers. Any other unexpected error in a pass is contained the same way and written to the
+audit log as `error`. `mr-agent run --once` still raises, so a script sees the failure.
 
 ## Trust ladder
 
@@ -337,11 +345,13 @@ Autonomy is tracked per category: `rename_typo`, `null_check`, `add_test`, `smal
 | L2 | The category may be delivered automatically (only if policy has no other objection) |
 | L3 | Like L2, and `answer_question` may be delivered without approval |
 
-Evidence is recorded for every approved item: approved unchanged or edited, first-try green CI, thread
-reopened, commit reverted.
+Evidence is recorded for every delivered item: approved unchanged or edited, first-try green CI (unknown when
+no pipeline ran), thread reopened, commit reverted, and **who approved it**: `human` or `auto`. Only human-approved
+items extend a promotion streak. An auto-delivered item that stays clean neither extends nor breaks the streak (nobody
+reviewed it), but one that is reopened, reverted or rejected breaks it. `mr-agent trust` shows the AUTO count.
 
 - **L1 to L2:** 20 consecutive approved-unchanged items from at least 3 distinct MRs, no reopen/revert
-  within 14 days, first-try green CI rate >= 95 %.
+  within 14 days, first-try green CI rate >= 95 % (not required for `answer_question`: a reply has no CI).
 - **L2 to L3:** 50 consecutive items, spanning at least 30 days, same other conditions.
 - `mr-agent trust` lists level, streak, MRs, CI rate and what is still missing for each category.
 - `mr-agent trust promote CATEGORY` refuses (exit code 1, with the reasons) unless eligible, then asks
@@ -360,6 +370,12 @@ escalated. Escalation happens on: guard violations, reviewer verdict other than 
 `optional_suggestion`/`unclear`, a touched sensitive path, a diff larger than the limits, or failing
 build/test (after retries for flaky or lint-only failures). UI changes, category `other` and any level
 below L2 always require your approval.
+
+**Checks that did not run are never reported as passing.** If a project has no `lint_cmd`, `build_cmd` or `test_cmd`,
+`mr-agent show` prints `Checks: NOT RUN` (and `tests not run` when only some are configured) instead of "build ok", and
+with `require_checks = true` (the default) a code change is never auto-delivered, whatever the trust level: nothing
+verified it. A project that relies only on CI can opt out with
+`policy_overrides = { require_checks = false }`.
 
 ## Security model
 
@@ -473,6 +489,7 @@ trusted_reviewers = []             # usernames trusted regardless of project acc
 max_lines = 200
 max_files = 10
 max_retries = 2
+require_checks = true              # never auto-deliver a code change when no lint/build/test command is configured
 # sensitive_globs: always escalate. Default:
 #   **/migrations/**, **/auth/**, **/.gitlab-ci.yml, **/package.json, **/*.gradle*, **/Podfile*, **/Package.swift
 # ui_globs: flag as UI change. Default: **/*View*.swift, **/*Screen*.kt, **/*Screen*.swift, **/ui/**,
@@ -490,7 +507,8 @@ local_path = "/Users/you/code/my-app"   # required; absolute path (`~` is not ex
 build_cmd = "./gradlew assembleDebug"   # optional
 test_cmd = "./gradlew test"             # optional
 lint_cmd = "./gradlew ktlintCheck"      # optional
-# policy_overrides = { max_lines = 50 }  # optional, per-project policy values
+# ci_required = true                    # false: a project without CI (delivered without claiming a green pipeline)
+# policy_overrides = { max_lines = 50, require_checks = false }  # optional, per-project policy values
 ```
 
 A fast, dependency-free check for an iOS project is a Swift syntax check of the files the agent changed
