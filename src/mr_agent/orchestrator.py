@@ -26,7 +26,7 @@ from mr_agent.owner import owner_id
 from mr_agent.models import TERMINAL, Discussion, MergeRequest, State, ValidationReport, WorkItem
 from mr_agent.store import Store
 from mr_agent.ui_verify import retention
-from mr_agent.validation import ValidationSandboxUnavailable, build_report, run_checks
+from mr_agent.validation import ValidationSandboxUnavailable, build_report, configured_checks, run_checks
 
 WORK_STATES = {State.NEW, State.TRIAGED, State.PLANNED, State.IMPLEMENTING, State.VALIDATING}
 PUSHED_STATES = stack.PUSHED_STATES
@@ -257,6 +257,7 @@ async def _implement_and_validate(ctx, project, wt, item, discussion) -> None:
         _escalate(ctx, item, f"validation sandbox unavailable: {e}")
         return
     report = build_report(wt, item.base_sha, item.plan, out or {}, checks, ctx.cfg)
+    report.checks_run = configured_checks(project)
     report.violations += _agent_violations(out) + _reply_secrets(ctx, item.plan.draft_reply)
     report.violations += [f"diff: {v}" for v in secret_scan([added_lines(report.diff)], ctx.secrets())]
     if not report.files_changed:
@@ -306,7 +307,7 @@ def _decide(ctx, project, wt, item: WorkItem, report: ValidationReport) -> None:
         ctx.notify(f"mr-agent: !{item.mr_iid} thread {item.discussion_id} awaiting approval (item {item.id})")
         return
     store.audit("auto_deliver", {"item": item.id, "reason": reason})
-    delivery.approve(store, item, reply_text=item.plan.draft_reply, wt=wt)
+    delivery.approve(store, item, reply_text=item.plan.draft_reply, wt=wt, source="auto")
 
 
 def _policy_cfg(cfg: Config, project: ProjectConfig) -> PolicyConfig:

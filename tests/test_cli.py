@@ -76,6 +76,7 @@ def test_run_fake_builds_fake_gitlab_without_config(home, repos, monkeypatch):
     assert r.exit_code == 0, r.output
     ctx = seen[0]
     assert type(ctx.gl).__name__ == "FakeGitLab" and 1 in ctx.cfg.projects
+    assert ctx.cfg.projects[1].ci_required is False  # the fixture has no pipelines: the offline trial must reach DONE
     assert (Path(ctx.cfg.projects[1].local_path) / ".git").exists()
     assert ctx.token()  # delivery needs a non-empty (fake) token
 
@@ -837,3 +838,73 @@ def test_a_note_with_a_mention_is_refused_before_anything_is_changed(home):
     r = invoke("skip", str(item.id), "--note", "ask @bob")
     assert r.exit_code == 1 and "mention" in r.output
     assert store.get(item.id).state == State.AWAITING_APPROVAL and store.notices_list() == []
+
+
+def test_trust_listing_shows_how_many_auto_delivered_items_were_not_counted(home):
+    store = Store(home / "state.db")
+    for i in range(3):
+        trust.record(store, i + 1, "rename_typo", True, f"mr{i}", source="auto")
+    trust.record(store, 10, "rename_typo", True, "mr9")
+    r = invoke("trust")
+    assert r.exit_code == 0 and "AUTO" in r.output and "auto-delivered" in r.output
+    line = next(l for l in r.output.splitlines() if l.startswith("rename_typo"))
+    assert "3" in line.split()  # the AUTO column
+
+
+# --- show: checks that did not run ---
+
+def _show_with(home, checks_run, **kw):
+    from mr_agent.models import ValidationReport
+    store, item = new_item(home, kind="code_change", category=Category.null_check)
+    item.report = ValidationReport(True, True, False, False, "resolves", "ok", "DIFF", 3, ["a.py"], [],
+                                   checks_run=checks_run)
+    store.save(item)
+    return invoke("show", str(item.id)).output
+
+
+def test_show_says_checks_were_not_run(home):
+    out = _show_with(home, [])
+    assert "Checks: NOT RUN" in out and "build ok" not in out and "tests ok" not in out
+
+
+def test_show_names_a_check_that_was_not_run(home):
+    out = _show_with(home, ["lint"])
+    assert "build ok" in out and "tests not run" in out
+
+
+def test_show_lists_both_when_everything_ran(home):
+    out = _show_with(home, ["lint", "build", "test"])
+    assert "build ok, tests ok" in out
+
+
+def test_show_without_checks_information_is_unchanged(home):
+    out = _show_with(home, None)
+    assert "build ok, tests ok" in out and "NOT RUN" not in out
+
+
+def test_an_older_stored_report_without_checks_run_loads(home):
+    import json
+    store, item = new_item(home, kind="code_change", category=Category.null_check)
+    old = {"build_ok": True, "tests_ok": True, "flaky": False, "lint_only": False, "reviewer_verdict": "resolves",
+           "reviewer_notes": "n", "diff": "d", "lines_changed": 1, "files_changed": ["a.py"], "violations": []}
+    store.conn.execute("UPDATE items SET report=? WHERE id=?", (json.dumps(old), item.id))
+    store.conn.commit()
+    assert store.get(item.id).report.checks_run is None
+    assert "build ok, tests ok" in invoke("show", str(item.id)).output
+
+
+def test_skip_of_an_item_with_a_pushed_commit_does_not_say_nothing_changed(home):
+    store, item = new_item(home, state=State.ESCALATED, kind="code_change", category=Category.null_check,
+                           commit_sha="c" * 40)
+    store.audit("push", {"item": item.id, "branch": "feature/x", "sha": "c" * 40})
+    _notices_on(home)
+    invoke("skip", str(item.id), "--note", "checked by hand, it is fine")
+    [n] = store.notices_list()
+    assert "already pushed" in n["text"] and "Nothing was changed" not in n["text"] and "checked by hand" in n["text"]
+
+
+def test_skip_of_an_item_with_no_pushed_commit_keeps_the_default_wording(home):
+    store, item = new_item(home)
+    _notices_on(home)
+    invoke("skip", str(item.id))
+    assert "Nothing was changed" in store.notices_list()[0]["text"]

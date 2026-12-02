@@ -160,3 +160,26 @@ def test_skip_notices_is_off_by_default_and_round_trips(home):
     cfg = Config(gitlab_url="https://gl.example.com", skip_notices=True)
     config.save(cfg)
     assert config.load().skip_notices is True
+
+
+def test_ci_required_defaults_true_and_round_trips(home):
+    assert ProjectConfig(local_path="/x").ci_required is True
+    cfg = Config(gitlab_url="https://gl.example.com", projects={1: ProjectConfig(local_path="/x", ci_required=False)})
+    config.save(cfg)
+    assert config.load().projects[1].ci_required is False
+
+
+def test_a_config_without_ci_required_loads_with_the_default(home):
+    (config.home() / "config.toml").write_text(
+        'gitlab_url = "https://gl.example.com"\n[projects.1]\nlocal_path = "/x"\n')
+    assert config.load().projects[1].ci_required is True
+
+
+def test_require_checks_defaults_true_and_overrides_per_project():
+    from mr_agent.config import PolicyConfig
+    from mr_agent.orchestrator import _policy_cfg
+    assert PolicyConfig().require_checks is True
+    cfg = Config(gitlab_url="u")
+    off = ProjectConfig(local_path="/x", policy_overrides={"require_checks": False})
+    assert _policy_cfg(cfg, off).require_checks is False
+    assert _policy_cfg(cfg, ProjectConfig(local_path="/x")).require_checks is True

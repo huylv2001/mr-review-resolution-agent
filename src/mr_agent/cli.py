@@ -90,7 +90,7 @@ def _fake_gitlab(fixture: Path, remote: Path) -> tuple[FakeGitLab, Config]:
         clone = config.home() / "fake-clone"
         if not clone.exists():
             subprocess.run(["git", "clone", "-q", str(remote), str(clone)], check=True, capture_output=True)
-        cfg.projects[project_id] = ProjectConfig(local_path=str(clone))
+        cfg.projects[project_id] = ProjectConfig(local_path=str(clone), ci_required=False)  # the fixture has no pipelines
     return gl, cfg
 
 
@@ -122,6 +122,25 @@ def _approved_diff(i: WorkItem) -> str | None:
         return wtm.diff_range(wt, i.base_sha, sha)
     except (subprocess.CalledProcessError, OSError):
         return None
+
+
+def _checks_line(r) -> str:
+    """The `show` line about the checks. A check that did not run is never reported as ok."""
+    size = f"{r.lines_changed} lines in {len(r.files_changed)} files"
+    flaky = " (flaky)" if r.flaky else ""
+    if r.checks_run is None:  # an older report, or a reply: nothing is known, keep the old wording
+        return (f"\nChecks: build {'ok' if r.build_ok else 'FAILED'}, tests {'ok' if r.tests_ok else 'FAILED'}"
+                f"{flaky}, {size}")
+    if not r.checks_run:
+        return (f"\nChecks: NOT RUN (no lint, build or test command is configured for this project; "
+                f"nothing verified the change), {size}")
+
+    def status(ran: bool, ok: bool) -> str:
+        return "not run" if not ran else ("ok" if ok else "FAILED")
+
+    build = status("lint" in r.checks_run or "build" in r.checks_run, r.build_ok)
+    tests = status("test" in r.checks_run, r.tests_ok)
+    return f"\nChecks: build {build}, tests {tests}{flaky}, {size}"
 
 
 def _evidence_lines(store: Store, i: WorkItem) -> list[str]:
@@ -159,8 +178,7 @@ def show(item_id: int = typer.Argument(..., metavar="ID")) -> None:
         out.append(f"Files: {', '.join(i.plan.files) or '-'}")
     if i.report:
         r = i.report
-        out.append(f"\nChecks: build {'ok' if r.build_ok else 'FAILED'}, tests {'ok' if r.tests_ok else 'FAILED'}"
-                   f"{' (flaky)' if r.flaky else ''}, {r.lines_changed} lines in {len(r.files_changed)} files")
+        out.append(_checks_line(r))
         out.append(f"Reviewer ({r.reviewer_verdict}): {r.reviewer_notes}")
         if r.violations:
             out.append("Violations:\n" + "\n".join(f"  - {v}" for v in r.violations))
@@ -197,12 +215,12 @@ def _require_move(item: WorkItem, to: State) -> None:
 _NOTICE_HINT = (" A reason will be posted on the thread and the thread resolved on the next pass of `mr-agent run`.")
 
 
-def _notice_for(item: WorkItem, kind: str, note: str) -> str | None:
+def _notice_for(store: Store, item: WorkItem, kind: str, note: str) -> str | None:
     """The reply to post for `kind` when skip_notices is on (checked now, so a bad note changes nothing); else None."""
     cfg = config.load()
     if cfg is None or not cfg.skip_notices:
         return None
-    text = notice_text(kind, note)
+    text = notice_text(kind, note, pushed=delivery._push_audited(store, item) is not None)
     if (problems := notice_problems(text, known_secrets())):
         fail("The reason cannot be posted: " + "; ".join(problems))
     return text
@@ -299,7 +317,7 @@ def reject(item_id: int = typer.Argument(..., metavar="ID"),
     store = open_store()
     item = get_item(store, item_id)
     _require_move(item, State.REJECTED)
-    text = _notice_for(item, "rejected", note)
+    text = _notice_for(store, item, "rejected", note)
     _discard_commit(store, item)
     _move(store, item, State.REJECTED, f"rejected: {note}" if note else "rejected")
     store.audit("reject", {"item": item.id, "note": note})
@@ -336,7 +354,7 @@ def skip(item_id: int = typer.Argument(..., metavar="ID"),
     store = open_store()
     item = get_item(store, item_id)
     _require_move(item, State.SKIPPED)
-    text = _notice_for(item, "skipped", note)
+    text = _notice_for(store, item, "skipped", note)
     _discard_commit(store, item)
     _move(store, item, State.SKIPPED, "skipped by user")
     queued = _queue_notice(store, item, "skipped", text)

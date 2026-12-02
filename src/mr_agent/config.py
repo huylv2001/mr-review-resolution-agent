@@ -47,6 +47,7 @@ class ProjectConfig:
     test_cmd: str | None = None
     lint_cmd: str | None = None
     policy_overrides: dict = field(default_factory=dict)
+    ci_required: bool = True  # False: a project without CI; its items are delivered without claiming a green pipeline
     ui_verify: UiVerifyConfig | None = None
 
     def __post_init__(self) -> None:
@@ -58,6 +59,7 @@ class PolicyConfig:
     max_lines: int = 200
     max_files: int = 10
     max_retries: int = 2
+    require_checks: bool = True  # a code change is never auto-delivered when no lint/build/test command is configured
     sensitive_globs: list[str] = field(default_factory=lambda: [
         "**/migrations/**", "**/auth/**",
         "**/.gitlab-ci.yml", "**/package.json", "**/*.gradle*", "**/Podfile*", "**/Package.swift",
