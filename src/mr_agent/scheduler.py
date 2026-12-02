@@ -6,6 +6,8 @@ import sys
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 
+import httpx
+
 from mr_agent import trust
 from mr_agent.collector import collect
 from mr_agent.delivery import redact
@@ -18,6 +20,17 @@ from mr_agent.owner import OwnerNotFound, owner_id
 from mr_agent.ui_verify.spawn import maybe_spawn_verify
 
 AUTH_MESSAGE = "mr-agent: GitLab rejected the token - run `mr-agent setup`"
+BACKOFF_MAX_S = 600  # the longest wait between passes while GitLab is unreachable or the agent keeps failing
+
+
+def backoff_seconds(poll_seconds: int, failures: int) -> float:
+    """Wait before the next pass after `failures` consecutive failed passes: the poll interval, doubling, capped."""
+    return min(poll_seconds * 2 ** (max(failures, 1) - 1), BACKOFF_MAX_S)
+
+
+def is_transient(e: Exception) -> bool:
+    """A network-level failure or a GitLab 5xx (the REST client raises RuntimeError("GitLab ... failed: HTTP n"))."""
+    return isinstance(e, httpx.HTTPError) or (isinstance(e, RuntimeError) and str(e).startswith("GitLab "))
 
 NO_PROJECTS_MESSAGE = "mr-agent: no projects configured - nothing is monitored; re-run `mr-agent setup` and add a project"
 
@@ -64,20 +77,53 @@ async def run_pass(ctx: Context) -> None:
                                       "error": redact(f"{type(e).__name__}: {e}", secrets)[:500]})
 
 
+def _report_failure(ctx: Context, e: Exception, failures: int, first: bool) -> None:
+    """Audit every failed pass; notify and print only when an outage starts (not on every retry)."""
+    try:
+        secrets = ctx.secrets()
+    except Exception:
+        secrets = []
+    detail = redact(f"{type(e).__name__}: {e}", secrets)[:300]
+    if is_transient(e):
+        if first:
+            ctx.store.audit("outage_started", {"error": detail})
+            msg = (f"mr-agent: GitLab is unreachable or failing ({detail}); retrying with a growing wait "
+                   f"(at most {BACKOFF_MAX_S}s)")
+            print(msg, file=sys.stderr)
+            ctx.notify(msg)
+        return
+    ctx.store.audit("error", {"error": detail, "pass": failures})
+    if first:
+        msg = f"mr-agent: an unexpected error stopped a pass ({detail}); the agent keeps running"
+        print(msg, file=sys.stderr)
+        ctx.notify(msg)
+
+
 async def run_loop(ctx: Context, once: bool,
                    lock: Callable[[], AbstractContextManager] | None = None) -> None:
-    """Run passes every poll_seconds. An auth failure ends the pass and is reported once per outage."""
+    """Run passes every poll_seconds. An auth failure ends the pass and is reported once per outage.
+
+    Any other failure of a pass (the network is down, GitLab answers 5xx, a bug) is contained: the loop keeps running,
+    waits longer after each consecutive failure (`backoff_seconds`), reports the outage once and its end once. With
+    `once` the exception is raised instead (a script wants to see the failure)."""
     auth_reported = False
     owner_reported = False
+    failures = 0
+    outage_reported = False
     if not ctx.cfg.projects:  # I5
         msg = NO_PROJECTS_MESSAGE
         print(msg, file=sys.stderr)
         ctx.notify(msg)
     while True:
+        delay = ctx.cfg.poll_seconds
         try:
             with (lock or nullcontext)():  # a CLI command holding the lock delays the pass; it is retried later
                 await run_pass(ctx)
             auth_reported = False
+            if failures:
+                ctx.store.audit("outage_ended", {"failed_passes": failures})
+                ctx.notify(f"mr-agent: recovered after {failures} failed pass(es)")
+                failures, outage_reported = 0, False
         except LockTimeout:
             pass
         except OwnerNotFound as e:  # I7: reported once, retried next pass
@@ -90,6 +136,13 @@ async def run_loop(ctx: Context, once: bool,
                 print(AUTH_MESSAGE, file=sys.stderr)
                 ctx.notify(AUTH_MESSAGE)
                 auth_reported = True
+        except Exception as e:
+            if once:
+                raise
+            failures += 1
+            delay = backoff_seconds(ctx.cfg.poll_seconds, failures)
+            _report_failure(ctx, e, failures, first=not outage_reported)
+            outage_reported = True
         if once:
             return
-        await ctx.sleep(ctx.cfg.poll_seconds)
+        await ctx.sleep(delay)
