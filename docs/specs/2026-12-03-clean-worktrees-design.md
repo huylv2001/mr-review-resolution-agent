@@ -36,13 +36,16 @@ the user. 3. A macOS notification with action buttons only: needs the app runnin
 - CLI: `clean` (list, then ask per worktree), `clean --json` (list only), `clean --yes ID...` (delete those, `@locked`, exit 1 if any
   refused); output of the others unchanged.
 - Agent: after `cleanup_closed` each pass, `announce_cleanup`: when the safe candidate ids differ from the last announced set
-  (flag `cleanup_announced`), notify once. An empty set resets the flag.
+  (flag `cleanup_announced`), notify once (the flag is written after the notification, so a failed one is retried). An empty set
+  resets the flag. The scan runs at most every 30 minutes (flag `cleanup_scanned_at`).
 - App: `CLIClient.clean()` / `clean(ids:)`, a `CleanupModel` (refresh with the other polls, serialised deletes, banner on refusal),
-  a Cleanup tab, and a notification when a new candidate appears (first load silent), like new review items.
+  a Cleanup tab polled about every 5 minutes. The app sends no notification of its own (the agent announces). The refresh button
+  runs `clean --json --fetch`; "Delete all safe" deletes exactly the ids shown in its confirmation.
 
 ## Decisions I made
-Size is `du`-style recursive file size; the safe check is `git status --porcelain` empty AND `git rev-list --count HEAD --not --remotes`
-equal to 0; the local branch is deleted with the worktree (as `remove_worktree` does today); ids are directory names.
+Size is `du`-style recursive file size. Safe means: `git status --porcelain --untracked-files=all` empty, HEAD on branch
+`mr-agent/<id>`, and both HEAD and that branch have 0 commits `--not --remotes`. Delivery pushes by URL, so tracking refs lag:
+`clean` (interactive, `--yes`) and `--json --fetch` run `git fetch origin` per project first; a failed fetch keeps worktrees unsafe; the local branch is deleted with the worktree (as `remove_worktree` does today); ids are directory names.
 
 ## Risks
 A stale scan: delete re-checks state and safety, so a worktree that became active again is refused. `git worktree remove --force`

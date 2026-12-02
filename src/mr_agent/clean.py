@@ -16,7 +16,7 @@ from mr_agent.config import Config
 from mr_agent.models import TERMINAL
 from mr_agent.store import Store
 
-_NAME = re.compile(r"^(\d+)-(\d+)$")
+_NAME = re.compile(r"^([0-9]+)-([0-9]+)$")
 
 
 class CleanRefused(Exception):
@@ -50,13 +50,24 @@ def _size(path: Path) -> int:
     return total
 
 
-def _safety(cfg: Config, project_id: int, wt: Path) -> tuple[bool, str]:
+def _count_unpushed(wt: Path, rev: str) -> int:
+    return int(wtm._git(wt, "rev-list", "--count", rev, "--not", "--remotes").stdout.strip() or 0)
+
+
+def _safety(cfg: Config, project_id: int, mr_iid: int, wt: Path) -> tuple[bool, str]:
     if project_id not in cfg.projects:
         return False, f"project {project_id} is not configured, so it cannot be removed safely"
+    branch = f"mr-agent/{project_id}-{mr_iid}"
     try:
-        if wtm._git(wt, "status", "--porcelain").stdout.strip():
+        if wtm._git(wt, "--no-optional-locks", "status", "--porcelain", "--untracked-files=all",
+                    "--ignore-submodules=none").stdout.strip():
             return False, "it has uncommitted changes"
-        ahead = int(wtm._git(wt, "rev-list", "--count", "HEAD", "--not", "--remotes").stdout.strip() or 0)
+        head = wtm._git(wt, "symbolic-ref", "--short", "-q", "HEAD", check=False).stdout.strip()
+        if head != branch:
+            return False, f"HEAD is not on {branch} (it is on {head or 'a detached commit'})"
+        if wtm._git(wt, "rev-parse", "--verify", "-q", f"refs/heads/{branch}", check=False).returncode != 0:
+            return False, f"branch {branch} is missing"
+        ahead = max(_count_unpushed(wt, "HEAD"), _count_unpushed(wt, f"refs/heads/{branch}"))
     except (subprocess.CalledProcessError, OSError, ValueError) as e:
         return False, f"it cannot be inspected ({type(e).__name__})"
     if ahead:
@@ -64,13 +75,28 @@ def _safety(cfg: Config, project_id: int, wt: Path) -> tuple[bool, str]:
     return True, ""
 
 
-def candidates(store: Store, cfg: Config, home: Path) -> list[Candidate]:
+def _fetch(cfg: Config, project_ids: set[int]) -> None:
+    """Delivery pushes by URL, so remote-tracking refs lag: refresh them once per project. A failure is ignored
+    (the scan then stays conservative)."""
+    for pid in project_ids:
+        project = cfg.projects.get(pid)
+        if project is None:
+            continue
+        try:
+            wtm._git(project.local_path, "fetch", "--quiet", "origin", check=False)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
+def candidates(store: Store, cfg: Config, home: Path, fetch: bool = False) -> list[Candidate]:
     root = Path(home) / "worktrees"
     if not root.is_dir():
         return []
     by_mr: dict[tuple[int, int], list] = {}
     for i in store.list():
         by_mr.setdefault((i.project_id, i.mr_iid), []).append(i)
+    if fetch:
+        _fetch(cfg, {int(m.group(1)) for e in root.iterdir() if (m := _NAME.fullmatch(e.name))})
     out: list[Candidate] = []
     for entry in sorted(root.iterdir()):
         m = _NAME.fullmatch(entry.name)
@@ -83,17 +109,17 @@ def candidates(store: Store, cfg: Config, home: Path) -> list[Candidate]:
         states: dict[str, int] = {}
         for i in its:
             states[i.state.value] = states.get(i.state.value, 0) + 1
-        safe, reason = _safety(cfg, key[0], entry)
+        safe, reason = _safety(cfg, key[0], key[1], entry)
         out.append(Candidate(entry.name, key[0], key[1], "finished" if its else "orphan", _size(entry), states,
                              safe, reason, str(entry)))
     return out
 
 
-def delete(store: Store, cfg: Config, home: Path, cid: str) -> None:
+def delete(store: Store, cfg: Config, home: Path, cid: str, fetch: bool = True) -> None:
     """Remove one worktree (and the local branch of the MR) after re-checking that it is still deletable."""
     if not _NAME.fullmatch(cid):
         raise CleanRefused(f"{cid!r} is not a worktree id (expected <project>-<mr>, like 129-597)")
-    match = next((c for c in candidates(store, cfg, home) if c.id == cid), None)
+    match = next((c for c in candidates(store, cfg, home, fetch=fetch) if c.id == cid), None)
     if match is None:
         raise CleanRefused(f"{cid} is not a finished worktree (it is missing, in use, or still has an active item)")
     if not match.safe:

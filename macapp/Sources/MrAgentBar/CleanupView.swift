@@ -4,7 +4,7 @@ import MrAgentKit
 struct CleanupView: View {
     @Bindable var state: AppState
     @State private var asking: CleanCandidate?
-    @State private var askingAll = false
+    @State private var askingAll: [CleanCandidate] = []
 
     private func size(_ bytes: Int) -> String { ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file) }
 
@@ -22,8 +22,8 @@ struct CleanupView: View {
                     HStack {
                         Text("\(model.safeItems.count) can be deleted · \(size(model.safeBytes))").font(.headline)
                         Spacer()
-                        Button("Delete all safe…") { askingAll = true }.disabled(model.safeItems.isEmpty || model.busy)
-                        Button { Task { await model.refresh() } } label: { Image(systemName: "arrow.clockwise") }
+                        Button("Delete all safe…") { askingAll = model.safeItems }.disabled(model.safeItems.isEmpty || model.busy)
+                        Button { Task { await model.refresh(fetch: true) } } label: { Image(systemName: "arrow.clockwise") }
                     }
                     ForEach(model.items) { c in
                         HStack(alignment: .top) {
@@ -53,8 +53,12 @@ struct CleanupView: View {
         } message: { c in
             Text(verbatim: "\(c.path)\n\(size(c.bytes)) will be removed, with the local branch mr-agent/\(c.id). Your GitLab branch is not touched.")
         }
-        .confirmationDialog("Delete all safe worktrees?", isPresented: $askingAll) {
-            Button("Delete \(model.safeItems.count) worktrees (\(size(model.safeBytes)))", role: .destructive) { Task { await model.deleteAllSafe() } }
+        .confirmationDialog("Delete all safe worktrees?", isPresented: Binding(get: { !askingAll.isEmpty }, set: { if !$0 { askingAll = [] } }), presenting: askingAll) { list in
+            Button("Delete \(list.count) worktrees (\(size(list.reduce(0) { $0 + $1.bytes })))", role: .destructive) {
+                Task { await model.deleteAllSafe(ids: list.map(\.id)) }
+            }
+        } message: { list in
+            Text(verbatim: list.map { "!\($0.mrIid)" }.joined(separator: ", ") + "\nThe local branches are removed too; GitLab is not touched.")
         }
     }
 }

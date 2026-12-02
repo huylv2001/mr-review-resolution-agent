@@ -3,10 +3,9 @@ import Testing
 @testable import MrAgentKit
 
 @MainActor @Suite struct CleanupModelTests {
-    func make(_ handler: @escaping @Sendable ([String]) throws -> CommandResult) -> (CleanupModel, FakeRunner, RecordingNotifier) {
+    func make(_ handler: @escaping @Sendable ([String]) throws -> CommandResult) -> (CleanupModel, FakeRunner) {
         let r = FakeRunner(handler)
-        let n = RecordingNotifier()
-        return (CleanupModel(client: CLIClient(executable: fakeExe, runner: r), notifier: n), r, n)
+        return (CleanupModel(client: CLIClient(executable: fakeExe, runner: r)), r)
     }
 
     @Test func decodesTheRealCliFixture() throws {
@@ -24,27 +23,22 @@ import Testing
         #expect(r.calls.map(\.args) == [["clean", "--json"], ["clean", "--yes", "129-597", "129-601"]])
     }
 
-    @Test func firstLoadIsSilentAndANewSafeWorktreeNotifiesOnce() async throws {
-        let list = Box(try okJSON("clean"))
-        let (m, _, n) = make { _ in list.value }
+    @Test func refreshWithFetchPassesTheFlagAndPlainRefreshDoesNot() async throws {
+        let (m, r) = make { _ in try okJSON("clean") }
         await m.refresh()
-        #expect(m.items.count == 2 && n.sent.isEmpty && m.safeItems.map(\.id) == ["129-597"])
-        await m.refresh()
-        #expect(n.sent.isEmpty)
-        list.value = ok(#"{"candidates":[{"id":"129-700","project_id":129,"mr_iid":700,"kind":"orphan","bytes":2000000,"states":{},"safe":true,"reason":"","path":"/x/129-700"}]}"#)
-        await m.refresh(); await m.refresh()
-        #expect(n.sent.count == 1 && n.sent[0].1.contains("2 MB"))
+        await m.refresh(fetch: true)
+        #expect(r.calls.map(\.args) == [["clean", "--json"], ["clean", "--json", "--fetch"]])
     }
 
     @Test func unsafeRowsCanNotBeDeletedFromTheModel() async throws {
-        let (m, r, _) = make { _ in try okJSON("clean") }
+        let (m, r) = make { _ in try okJSON("clean") }
         await m.refresh()
         await m.delete("129-601")
         #expect(m.banner?.contains("uncommitted") == true && !r.calls.contains { $0.args.contains("--yes") })
     }
 
     @Test func deleteRunsOneCommandThenRefreshes() async throws {
-        let (m, r, _) = make { args in args.contains("--yes") ? ok("Deleted 129-597.") : try okJSON("clean") }
+        let (m, r) = make { args in args.contains("--yes") ? ok("Deleted 129-597.") : try okJSON("clean") }
         await m.refresh()
         await m.delete("129-597")
         #expect(r.calls.map(\.args).last == ["clean", "--json"] && r.calls.map(\.args).contains(["clean", "--yes", "129-597"]))
@@ -52,15 +46,15 @@ import Testing
     }
 
     @Test func deleteAllSafeSendsOnlySafeIds() async throws {
-        let (m, r, _) = make { args in args.contains("--yes") ? ok("done") : try okJSON("clean") }
+        let (m, r) = make { args in args.contains("--yes") ? ok("done") : try okJSON("clean") }
         await m.refresh()
-        await m.deleteAllSafe()
+        await m.deleteAllSafe(ids: ["129-597", "129-601"])   // 129-601 is unsafe and is dropped
         #expect(r.calls.map(\.args).contains(["clean", "--yes", "129-597"]))
         #expect(m.safeBytes == m.items.first!.bytes)
     }
 
     @Test func aRefusalShowsTheCliMessageAndStillRefreshes() async throws {
-        let (m, r, _) = make { args in
+        let (m, r) = make { args in
             args.contains("--yes") ? CommandResult(status: 1, stdout: "", stderr: "Error: 129-597 was not deleted: it has uncommitted changes") : try okJSON("clean") }
         await m.refresh()
         await m.delete("129-597")
@@ -68,12 +62,12 @@ import Testing
     }
 
     @Test func deletesAreSerialised() async throws {
-        let (m, r, _) = make { args in args.contains("--yes") ? ok("done") : try okJSON("clean") }
+        let (m, r) = make { args in args.contains("--yes") ? ok("done") : try okJSON("clean") }
         r.delayFor = { $0.contains("--yes") ? 120_000_000 : 0 }
         await m.refresh()
         async let a: Void = m.delete("129-597")
         try? await Task.sleep(nanoseconds: 30_000_000)
-        await m.deleteAllSafe()
+        await m.deleteAllSafe(ids: ["129-597"])
         await a
         #expect(r.calls.filter { $0.args.contains("--yes") }.count == 1)
     }

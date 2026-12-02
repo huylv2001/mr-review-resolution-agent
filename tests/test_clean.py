@@ -103,6 +103,45 @@ def test_odd_directories_and_symlinks_are_ignored(env, tmp_path):
     assert outside.exists()
 
 
+def test_a_detached_head_with_unpushed_work_on_the_branch_is_unsafe(env):
+    home, clone, store, cfg = env
+    wt = make_wt(home, clone)
+    items(store, 597, State.DONE)
+    (wt / "n.txt").write_text("x")
+    git(wt, "add", "-A"); git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "unpushed on the branch")
+    git(wt, "checkout", "-q", "--detach", "origin/feature/x")     # HEAD looks pushed, the branch is not
+    c = cands(env)["129-597"]
+    assert not c.safe and "mr-agent/129-597" in c.reason
+
+
+def test_untracked_files_are_seen_even_when_git_is_configured_to_hide_them(env):
+    home, clone, store, cfg = env
+    wt = make_wt(home, clone)
+    items(store, 597, State.DONE)
+    git(wt, "config", "status.showUntrackedFiles", "no")
+    (wt / "precious.txt").write_text("only copy")
+    assert not cands(env)["129-597"].safe
+
+
+def test_unicode_digits_are_not_a_worktree_id(env):
+    home, clone, store, cfg = env
+    with pytest.raises(clean.CleanRefused):
+        clean.delete(store, cfg, home, "１２９-５９７")
+
+
+def test_commits_pushed_by_url_count_only_after_a_fetch(env):
+    home, clone, store, cfg = env
+    wt = make_wt(home, clone)
+    items(store, 597, State.DONE)
+    (wt / "n.txt").write_text("x")
+    git(wt, "add", "-A"); git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "pushed by url")
+    git(wt, "push", "-q", git(clone, "remote", "get-url", "origin").strip(), "HEAD:feature/x")   # tracking ref not updated
+    assert not cands(env)["129-597"].safe
+    home_, clone_, store_, cfg_ = env
+    c = {c.id: c for c in clean.candidates(store_, cfg_, home_, fetch=True)}["129-597"]
+    assert c.safe
+
+
 def test_delete_removes_the_worktree_and_its_branch(env):
     home, clone, store, cfg = env
     wt = make_wt(home, clone)
@@ -188,24 +227,24 @@ def cleanup_notes(orch):
 def test_announces_once_per_change(orch):
     from mr_agent.scheduler import announce_cleanup
     finished(orch, 597)
-    announce_cleanup(orch.ctx); announce_cleanup(orch.ctx)
+    announce_cleanup(orch.ctx, min_interval=0); announce_cleanup(orch.ctx, min_interval=0)
     assert len(cleanup_notes(orch)) == 1 and "1 finished" in cleanup_notes(orch)[0] and "mr-agent clean" in cleanup_notes(orch)[0]
     finished(orch, 601)
-    announce_cleanup(orch.ctx)
+    announce_cleanup(orch.ctx, min_interval=0)
     assert len(cleanup_notes(orch)) == 2 and "2 finished" in cleanup_notes(orch)[1]
 
 
 def test_a_shrinking_set_is_silent_and_an_empty_set_resets(orch):
     from mr_agent.scheduler import announce_cleanup
     finished(orch, 597); finished(orch, 601)
-    announce_cleanup(orch.ctx)
+    announce_cleanup(orch.ctx, min_interval=0)
     clean.delete(orch.store, orch.cfg, orch.home, "1-597")
-    announce_cleanup(orch.ctx)
+    announce_cleanup(orch.ctx, min_interval=0)
     assert len(cleanup_notes(orch)) == 1            # one fewer is not news
     clean.delete(orch.store, orch.cfg, orch.home, "1-601")
     announce_cleanup(orch.ctx)                       # empty: resets
     finished(orch, 597)
-    announce_cleanup(orch.ctx)
+    announce_cleanup(orch.ctx, min_interval=0)
     assert len(cleanup_notes(orch)) == 2            # the same id is news again
 
 
@@ -213,7 +252,7 @@ def test_unsafe_candidates_are_not_announced(orch):
     from mr_agent.scheduler import announce_cleanup
     wt = finished(orch, 597)
     (wt / "w.txt").write_text("x")
-    announce_cleanup(orch.ctx)
+    announce_cleanup(orch.ctx, min_interval=0)
     assert cleanup_notes(orch) == []
 
 
@@ -227,4 +266,49 @@ def test_a_failure_while_announcing_never_stops_the_pass(orch, monkeypatch):
 def test_a_normal_pass_announces(orch):
     finished(orch, 597)
     orch.run_once()
+    assert len(cleanup_notes(orch)) == 1
+
+
+def test_json_with_yes_is_refused_and_deletes_nothing(env):
+    home, clone, store, cfg = env
+    wt = make_wt(home, clone)
+    items(store, 597, State.DONE)
+    r = invoke("clean", "--json", "--yes", "129-597")
+    assert r.exit_code == 1 and wt.exists()
+
+
+def test_a_git_failure_on_one_id_does_not_stop_the_others(env, monkeypatch):
+    home, clone, store, cfg = env
+    a, b = make_wt(home, clone, iid=597), make_wt(home, clone, iid=601)
+    items(store, 597, State.DONE); items(store, 601, State.DONE)
+    real = clean.delete
+
+    def flaky(store_, cfg_, home_, cid, **kw):
+        if cid == "129-597":
+            raise subprocess.CalledProcessError(1, "git", stderr="locked")
+        return real(store_, cfg_, home_, cid, **kw)
+    monkeypatch.setattr(clean, "delete", flaky)
+    r = invoke("clean", "--yes", "129-597", "129-601")
+    assert r.exit_code == 1 and a.exists() and not b.exists() and "129-597" in r.stderr
+
+
+def test_announcing_is_throttled_and_a_failed_notify_is_retried(orch):
+    from mr_agent.scheduler import announce_cleanup
+    finished(orch, 597)
+    announce_cleanup(orch.ctx)                        # default interval: scanned now
+    finished(orch, 601)
+    announce_cleanup(orch.ctx)                        # too soon: not scanned again
+    assert len(cleanup_notes(orch)) == 1
+    announce_cleanup(orch.ctx, min_interval=0)
+    assert len(cleanup_notes(orch)) == 2
+
+
+def test_a_notify_that_raises_leaves_the_set_unannounced(orch):
+    from mr_agent.scheduler import announce_cleanup
+    finished(orch, 597)
+    ok_notify = orch.ctx.notify
+    orch.ctx.notify = lambda m: (_ for _ in ()).throw(RuntimeError("no banner"))
+    announce_cleanup(orch.ctx, min_interval=0)
+    orch.ctx.notify = ok_notify
+    announce_cleanup(orch.ctx, min_interval=0)
     assert len(cleanup_notes(orch)) == 1

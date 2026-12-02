@@ -524,6 +524,10 @@ def _clean_delete(ids: list[str]) -> None:
         except cleaning.CleanRefused as e:
             typer.echo(f"Error: {e}", err=True)
             refused = True
+        except (subprocess.CalledProcessError, OSError) as e:
+            detail = (getattr(e, "stderr", "") or str(e)).strip()[:200]
+            typer.echo(f"Error: {cid} could not be removed: {detail}", err=True)
+            refused = True
     if refused:
         raise typer.Exit(1)
 
@@ -531,17 +535,20 @@ def _clean_delete(ids: list[str]) -> None:
 @app.command()
 def clean(ids: list[str] = typer.Argument(None, metavar="[ID...]", help="Worktree ids, like 129-597."),
           json_out: bool = typer.Option(False, "--json", help="Machine-readable list (deletes nothing)."),
-          yes: bool = typer.Option(False, "--yes", help="Delete the named worktrees without asking.")) -> None:
+          yes: bool = typer.Option(False, "--yes", help="Delete the named worktrees without asking."),
+          fetch: bool = typer.Option(False, "--fetch", help="Refresh remote refs first (slower, more accurate).")) -> None:
     """List finished worktrees and delete the ones you approve (never one with unsaved work)."""
     cfg = config.load()
     if cfg is None:
         fail("No configuration yet. Run `mr-agent setup`.")
+    if yes and json_out:
+        fail("--json lists only; it cannot be combined with --yes.")
     if yes:
         if not ids:
             fail("--yes needs the worktree ids to delete (see `mr-agent clean`).")
         _clean_delete(list(dict.fromkeys(ids)))
         return
-    found = cleaning.candidates(open_store(), cfg, config.home())
+    found = cleaning.candidates(open_store(), cfg, config.home(), fetch=fetch or not json_out)
     if json_out:
         print_json({"candidates": [c.to_dict() for c in found]})
         return

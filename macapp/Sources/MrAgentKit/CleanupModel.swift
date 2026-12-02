@@ -8,27 +8,18 @@ public final class CleanupModel {
     public private(set) var message: String?
     public private(set) var busy = false
     private let client: CLIClient?
-    private let notifier: Notifier
-    private var seen: Set<String>?
 
-    public init(client: CLIClient?, notifier: Notifier) { self.client = client; self.notifier = notifier }
+    public init(client: CLIClient?) { self.client = client }
 
     public var safeItems: [CleanCandidate] { items.filter(\.safe) }
     public var safeBytes: Int { safeItems.reduce(0) { $0 + $1.bytes } }
 
-    public func refresh() async {
+    /// `fetch` refreshes the remote refs first (slower, accurate): the refresh button uses it, the background poll does not.
+    /// The agent itself announces new deletable worktrees, so the app does not notify.
+    public func refresh(fetch: Bool = false) async {
         guard let client else { return }
         do {
-            let found = try await client.cleanCandidates()
-            let safeIds = Set(found.filter(\.safe).map(\.id))
-            let fresh = found.filter { $0.safe && !(seen?.contains($0.id) ?? true) }   // the first load announces nothing
-            items = found
-            seen = safeIds
-            if !fresh.isEmpty {
-                let mb = Double(fresh.reduce(0) { $0 + $1.bytes }) / 1_000_000
-                notifier.notify(title: "Finished worktrees can be deleted",
-                                body: "\(fresh.count) worktree(s), \(String(format: "%.0f", mb)) MB. Open mr-agent › Cleanup to approve.")
-            }
+            items = try await client.cleanCandidates(fetch: fetch)
             banner = nil
         } catch {
             banner = error.localizedDescription   // keep the last list
@@ -42,8 +33,10 @@ public final class CleanupModel {
         await run([id])
     }
 
-    public func deleteAllSafe() async {
-        let ids = safeItems.map(\.id)
+    /// Deletes exactly the ids the user was shown and approved (a snapshot, so a list that changed since is not swept in).
+    public func deleteAllSafe(ids: [String]) async {
+        let allowed = Set(safeItems.map(\.id))
+        let ids = ids.filter { allowed.contains($0) }
         guard !ids.isEmpty else { return }
         await run(ids)
     }
@@ -52,11 +45,11 @@ public final class CleanupModel {
         guard let client, !busy else { return }
         busy = true
         defer { busy = false }
+        message = nil; banner = nil
         var refusal: String?
         do {
             message = try await client.deleteWorktrees(ids)
         } catch {
-            message = nil
             refusal = error.localizedDescription
         }
         await refresh()
