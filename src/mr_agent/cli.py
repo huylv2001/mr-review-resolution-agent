@@ -100,13 +100,39 @@ def _last_reasons(store: Store) -> dict[int, str]:
     return {e["item"]: e["reason"] for e in store.audit_log() if e["kind"] == "transition"}
 
 
+def _clean(value):
+    """Every string of a JSON document: terminal-safe, then with known secrets redacted (the app shows it verbatim)."""
+    secrets = known_secrets()
+
+    def walk(v):
+        if isinstance(v, str):
+            return redact(terminal_safe(v), secrets)
+        if isinstance(v, list):
+            return [walk(x) for x in v]
+        if isinstance(v, dict):
+            return {k: walk(x) for k, x in v.items()}
+        return v
+    return walk(value)
+
+
+def _print_json(doc) -> None:
+    typer.echo(json.dumps(_clean(doc), ensure_ascii=False))
+
+
 @app.command()
-def queue() -> None:
+def queue(json_out: bool = typer.Option(False, "--json", help="Machine-readable output (used by the Mac app).")) -> None:
     """List the items waiting for you (awaiting approval or escalated)."""
     store = open_store()
     reasons = _last_reasons(store)
+    items = store.list({State.AWAITING_APPROVAL, State.ESCALATED})
+    if json_out:
+        _print_json({"paused": store.get_flag("paused") or "", "items": [
+            {"id": i.id, "project_id": i.project_id, "mr_iid": i.mr_iid, "state": i.state.value,
+             "category": str(i.category) if i.category else None,
+             "ui_change": bool(i.decision and i.decision.ui_change), "reason": reasons.get(i.id, "")} for i in items]})
+        return
     typer.echo(f"{'ID':<4} {'MR':<8} {'STATE':<18} {'CATEGORY':<16} REASON")
-    for i in store.list({State.AWAITING_APPROVAL, State.ESCALATED}):
+    for i in items:
         ui = f"{UI_LABEL}; " if i.decision and i.decision.ui_change else ""
         typer.echo(f"{i.id:<4} {f'!{i.mr_iid}':<8} {i.state.value:<18} {str(i.category or '-'):<16} "
                    + terminal_safe(f"{ui}{reasons.get(i.id, '')}"))
@@ -143,11 +169,11 @@ def _checks_line(r) -> str:
     return f"\nChecks: build {build}, tests {tests}{flaky}, {size}"
 
 
-def _evidence_lines(store: Store, i: WorkItem) -> list[str]:
-    """The UI evidence section of `show`: newest results first, older builds marked, image paths listed."""
+def _evidence_rows(store: Store, i: WorkItem):
+    """(newest rows, platforms with no evidence for the current build, the current tip) of an item's UI evidence."""
     all_rows = store.evidence_for_item(i.id)
     if not all_rows:
-        return []
+        return [], [], None
     per_platform: dict[str, int] = {}
     rows = []
     for e in all_rows:  # newest first: keep the newest three of EACH platform, so one never hides another
@@ -156,15 +182,20 @@ def _evidence_lines(store: Store, i: WorkItem) -> list[str]:
             rows.append(e)
     wt = _worktree(i)
     tip = tip_sha_of(store, wt, i.project_id, i.mr_iid) if wt.exists() else None
-    out: list[str] = []
     try:
         cfg = config.load()
         uv = cfg.projects[i.project_id].ui_verify if cfg and i.project_id in cfg.projects else None
     except Exception:
         uv = None
-    for platform in (uv.resolved_targets() if uv is not None else {}):
-        if tip and not any(e.platform == platform and e.tip_sha == tip for e in all_rows):
-            out.append(f"\nUI evidence: {platform}: no evidence for the current build")
+    missing = [p for p in (uv.resolved_targets() if uv is not None else {})
+               if tip and not any(e.platform == p and e.tip_sha == tip for e in all_rows)]
+    return rows, missing, tip
+
+
+def _evidence_lines(store: Store, i: WorkItem) -> list[str]:
+    """The UI evidence section of `show`: newest results first, older builds marked, image paths listed."""
+    rows, missing, tip = _evidence_rows(store, i)
+    out = [f"\nUI evidence: {p}: no evidence for the current build" for p in missing]
     for e in rows:
         older = " (older build)" if tip and e.tip_sha != tip else ""
         out.append(f"\nUI evidence ({e.status}, {e.platform}, build {e.tip_sha[:10]}){older}: {e.summary}")
@@ -174,11 +205,59 @@ def _evidence_lines(store: Store, i: WorkItem) -> list[str]:
     return out
 
 
+def _allowed_actions(i: WorkItem) -> list[str]:
+    """What the CLI accepts for this item right now, in the order the Mac app shows the buttons."""
+    out = []
+    if i.state == State.AWAITING_APPROVAL:
+        out.append("approve")
+    if State.REJECTED in ALLOWED[i.state]:
+        out.append("reject")
+    if State.SKIPPED in ALLOWED[i.state]:
+        out.append("skip")
+    if i.state == State.ESCALATED and (i.plan is None or i.plan.kind in ("optional_suggestion", "unclear")):
+        out.append("implement")
+    if i.state not in TERMINAL and i.state not in PUSHED_STATES:
+        out.append("retry")
+    if i.state == State.AWAITING_APPROVAL and i.plan is not None and i.plan.kind == "code_change" \
+            and i.decision is not None and i.decision.ui_change:
+        out.append("ui_verify")
+    return out
+
+
+def _item_json(store: Store, i: WorkItem) -> dict:
+    r, d, plan = i.report, i.decision, i.plan
+    rows, missing, tip = _evidence_rows(store, i)
+    return {
+        "id": i.id, "project_id": i.project_id, "mr_iid": i.mr_iid, "discussion_id": i.discussion_id,
+        "state": i.state.value, "ui_change": bool(d and d.ui_change),
+        "comment": {"author": i.comment_author or "unknown", "text": i.comment_text} if i.comment_text is not None else None,
+        "plan": {"kind": plan.kind, "category": str(plan.category), "summary": plan.summary,
+                 "steps": list(plan.steps), "files": list(plan.files)} if plan else None,
+        "checks": _checks_line(r).strip() if r else None,
+        "reviewer": {"verdict": r.reviewer_verdict, "notes": r.reviewer_notes} if r else None,
+        "violations": list(r.violations) if r else [],
+        "diff": (_approved_diff(i) or r.diff) if r else None,
+        "policy": {"action": d.action, "reasons": list(d.reasons)} if d else None,
+        "draft_reply": finalize_reply(plan.draft_reply) if plan else None,
+        "last_reason": _last_reasons(store).get(i.id, ""),
+        "evidence": [{"status": e.status, "platform": e.platform, "tip": e.tip_sha,
+                      "older_build": bool(tip and e.tip_sha != tip), "summary": e.summary, "dir": e.dir,
+                      "images": [str(p) for p in sorted(Path(e.dir).glob("*.png"))] if e.dir else []} for e in rows],
+        "missing_evidence": missing,
+        "commit": {"sha": i.commit_sha, "base": i.base_sha} if i.commit_sha else None,
+        "actions": _allowed_actions(i),
+    }
+
+
 @app.command()
-def show(item_id: int = typer.Argument(..., metavar="ID")) -> None:
+def show(item_id: int = typer.Argument(..., metavar="ID"),
+         json_out: bool = typer.Option(False, "--json", help="Machine-readable output (used by the Mac app).")) -> None:
     """Show everything needed to decide: comment, plan, diff, checks, reviewer notes, draft reply."""
     store = open_store()
     i = get_item(store, item_id)
+    if json_out:
+        _print_json(_item_json(store, i))
+        return
     out: list[str] = []
     out.append(f"Item {i.id}  !{i.mr_iid} (project {i.project_id})  thread {i.discussion_id}  {i.state.value}")
     if i.decision and i.decision.ui_change:
