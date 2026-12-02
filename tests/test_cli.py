@@ -618,7 +618,7 @@ def test_ui_verify_runs_and_prints_one_line_per_item(home, monkeypatch):
     r = invoke("ui-verify", "7")
     assert r.exit_code == 0, r.output
     assert calls == [(1, 7, None)]
-    assert f"item {item.id}: ok" in r.output and "the badge is top-left" in r.output
+    assert f"item {item.id} [ios]: ok" in r.output and "the badge is top-left" in r.output
 
 
 def test_ui_verify_item_option_limits_the_run(home, monkeypatch):
@@ -908,3 +908,81 @@ def test_skip_of_an_item_with_no_pushed_commit_keeps_the_default_wording(home):
     _notices_on(home)
     invoke("skip", str(item.id))
     assert "Nothing was changed" in store.notices_list()[0]["text"]
+
+
+# --- ui-verify --platform ---
+
+def _platform_config(*platforms):
+    ios = config.PlatformTarget(app_id="vn.x.App", device="iPhone 17 Pro", build_cmd="make", app_path="b/App.app")
+    android = config.PlatformTarget(app_id="vn.x.app", device="pixel_6", build_cmd="gradle", app_path="a.apk",
+                                    image="system-images;android-35;google_apis;arm64-v8a")
+    targets = {p: {"ios": ios, "android": android}[p] for p in platforms}
+    uv = config.UiVerifyConfig(enabled=True, targets=targets)
+    config.save(config.Config(gitlab_url="https://gl.example.com",
+                              projects={1: config.ProjectConfig(local_path="/x", ui_verify=uv)}))
+
+
+def _platform_fake(rows, seen):
+    async def fake(store, cfg, agent_runner, home, project_id, mr_iid, **kw):
+        seen.append(kw.get("platform"))
+        return rows(store, kw.get("platform"))
+    return fake
+
+
+def _row(store, item, platform, status="ok"):
+    eid = store.evidence_start(item.id, "a" * 40, platform, 1, 1.0)
+    store.evidence_finish(eid, status, "", f"{platform} summary", [])
+    return store.evidence_for_item(item.id)[0]
+
+
+def test_ui_verify_runs_every_configured_platform_in_order(home, monkeypatch):
+    store, item = new_item(home, kind="code_change", category=Category.null_check)
+    _platform_config("ios", "android")
+    seen = []
+    monkeypatch.setattr(cli, "verify_mr", _platform_fake(lambda s, p: [_row(s, item, p)], seen))
+    r = invoke("ui-verify", "7")
+    assert seen == ["ios", "android"] and r.exit_code == 0, r.output
+    assert f"item {item.id} [ios]: ok" in r.output and f"item {item.id} [android]: ok" in r.output
+
+
+def test_platform_option_runs_only_that_platform(home, monkeypatch):
+    store, item = new_item(home, kind="code_change", category=Category.null_check)
+    _platform_config("ios", "android")
+    seen = []
+    monkeypatch.setattr(cli, "verify_mr", _platform_fake(lambda s, p: [_row(s, item, p)], seen))
+    assert invoke("ui-verify", "7", "--platform", "android").exit_code == 0 and seen == ["android"]
+
+
+def test_an_unconfigured_platform_is_an_error_listing_the_configured_ones(home, monkeypatch):
+    new_item(home, kind="code_change", category=Category.null_check)
+    _platform_config("ios")
+    seen = []
+    monkeypatch.setattr(cli, "verify_mr", _platform_fake(lambda s, p: [], seen))
+    r = invoke("ui-verify", "7", "--platform", "android")
+    assert r.exit_code == 1 and "android" in r.output and "ios" in r.output and seen == []
+
+
+def test_exit_code_is_1_if_any_platform_failed_but_the_others_still_ran(home, monkeypatch):
+    store, item = new_item(home, kind="code_change", category=Category.null_check)
+    _platform_config("ios", "android")
+    seen = []
+    monkeypatch.setattr(cli, "verify_mr", _platform_fake(
+        lambda s, p: [_row(s, item, p, "error" if p == "ios" else "ok")], seen))
+    r = invoke("ui-verify", "7")
+    assert r.exit_code == 1 and seen == ["ios", "android"]
+
+
+def test_a_single_platform_project_needs_no_option(home, monkeypatch):
+    store, item = new_item(home, kind="code_change", category=Category.null_check)
+    _platform_config("android")
+    seen = []
+    monkeypatch.setattr(cli, "verify_mr", _platform_fake(lambda s, p: [_row(s, item, p)], seen))
+    assert invoke("ui-verify", "7").exit_code == 0 and seen == ["android"]
+
+
+def test_nothing_to_verify_message_names_the_platform(home, monkeypatch):
+    new_item(home, kind="code_change", category=Category.null_check)
+    _platform_config("ios", "android")
+    monkeypatch.setattr(cli, "verify_mr", _platform_fake(lambda s, p: [], []))
+    r = invoke("ui-verify", "7")
+    assert "on ios" in r.output and "on android" in r.output
