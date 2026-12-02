@@ -145,12 +145,26 @@ def _checks_line(r) -> str:
 
 def _evidence_lines(store: Store, i: WorkItem) -> list[str]:
     """The UI evidence section of `show`: newest results first, older builds marked, image paths listed."""
-    rows = store.evidence_for_item(i.id)[:3]
-    if not rows:
+    all_rows = store.evidence_for_item(i.id)
+    if not all_rows:
         return []
+    per_platform: dict[str, int] = {}
+    rows = []
+    for e in all_rows:  # newest first: keep the newest three of EACH platform, so one never hides another
+        if per_platform.get(e.platform, 0) < 3:
+            per_platform[e.platform] = per_platform.get(e.platform, 0) + 1
+            rows.append(e)
     wt = _worktree(i)
     tip = tip_sha_of(store, wt, i.project_id, i.mr_iid) if wt.exists() else None
     out: list[str] = []
+    try:
+        cfg = config.load()
+        uv = cfg.projects[i.project_id].ui_verify if cfg and i.project_id in cfg.projects else None
+    except Exception:
+        uv = None
+    for platform in (uv.resolved_targets() if uv is not None else {}):
+        if tip and not any(e.platform == platform and e.tip_sha == tip for e in all_rows):
+            out.append(f"\nUI evidence: {platform}: no evidence for the current build")
     for e in rows:
         older = " (older build)" if tip and e.tip_sha != tip else ""
         out.append(f"\nUI evidence ({e.status}, {e.platform}, build {e.tip_sha[:10]}){older}: {e.summary}")
@@ -419,6 +433,7 @@ def ui_verify(
     mr: int | None = typer.Argument(None, metavar="MR", help="MR number (!597 is 597)."),
     item: int | None = typer.Option(None, "--item", help="Only this item."),
     project: int | None = typer.Option(None, "--project", help="Project id (needed when several are monitored)."),
+    platform: str | None = typer.Option(None, "--platform", help="Only this platform (ios or android); default: every configured one."),
     purge: bool = typer.Option(False, "--purge", help="Delete all UI evidence and exit."),
 ) -> None:
     """Build an MR's current tip once and let the agent photograph the screen of each UI item that waits for approval.
@@ -444,18 +459,28 @@ def ui_verify(
         signal.signal(signal.SIGTERM, _raise_interrupt)
     except ValueError:  # not the main thread
         pass
-    rows = asyncio.run(verify_mr(store, cfg, SdkRunner(), config.home(), project, mr,
-                                 item_ids=[item] if item is not None else None))
-    if not rows:
-        typer.echo(f"Nothing to verify for !{mr}: no item waits for approval with a UI change and without evidence "
-                   "for the current build.")
-        return
-    if all(e.status == "running" for e in rows):
-        typer.echo(f"Another verification is already running (pid {rows[0].pid}); try again when it ends.")
-        return
-    for e in rows:
-        typer.echo(terminal_safe(f"item {e.item_id}: {e.status} — {e.summary}"))
-    if any(e.status in ("error", "unavailable") for e in rows):
+    uv = cfg.projects[project].ui_verify if project in cfg.projects else None
+    configured = list(uv.resolved_targets()) if uv is not None else []
+    if platform is not None and platform not in configured:
+        fail(f"Platform {platform!r} is not configured for project {project} (configured: "
+             f"{', '.join(configured) or 'none'}).")
+    platforms: list[str | None] = [platform] if platform else (configured or [None])
+    failed = False
+    for p in platforms:
+        rows = asyncio.run(verify_mr(store, cfg, SdkRunner(), config.home(), project, mr, platform=p,
+                                     item_ids=[item] if item is not None else None))
+        label = f" on {p}" if p and len(configured) > 1 else ""
+        if not rows:
+            typer.echo(f"Nothing to verify for !{mr}{label}: no item waits for approval with a UI change and without "
+                       "evidence for the current build.")
+            continue
+        if all(e.status == "running" for e in rows):
+            typer.echo(f"Another verification is already running (pid {rows[0].pid}); try again when it ends.")
+            break
+        for e in rows:
+            typer.echo(terminal_safe(f"item {e.item_id} [{e.platform}]: {e.status} — {e.summary}"))
+        failed = failed or any(e.status in ("error", "unavailable") for e in rows)
+    if failed:
         raise typer.Exit(1)
 
 

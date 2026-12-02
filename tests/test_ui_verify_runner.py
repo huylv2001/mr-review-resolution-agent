@@ -65,7 +65,7 @@ class Env:
 
     def run(self, **kw):
         now = kw.pop("now", lambda: 1000.0)
-        kw.setdefault("make_device", lambda project_id, uv: self.device)
+        kw.setdefault("make_device", lambda project_id, platform, target: self.device)
         kw.setdefault("build", self.build)
         kw.setdefault("alive", lambda pid: False)
         kw.setdefault("which", lambda name: f"/usr/bin/{name}")
@@ -141,7 +141,7 @@ def test_happy_path_writes_ok_rows_and_pngs(env):
         [row] = env.store.evidence_for_item(it.id)
         assert row.status == "ok" and row.tip_sha == env.c2 and row.platform == "ios" and "screen of" in row.summary
         d = Path(row.dir)
-        assert d == env.home / "evidence" / str(it.id) / env.c2 and (d.stat().st_mode & 0o777) == 0o700
+        assert d == env.home / "evidence" / str(it.id) / env.c2 / "ios" and (d.stat().st_mode & 0o777) == 0o700
         assert sorted(p.name for p in d.glob("*.png")) == ["1.png", "2.png"]  # the hook's one + the final capture
         assert [s.split()[0] for s in row.steps] == ["mcp__maestro__run", "mcp__maestro__take_screenshot"]
     audit = [e["kind"] for e in env.store.audit_log()]
@@ -152,7 +152,7 @@ def test_one_build_for_several_items(env):
     env.run()
     assert len(env.builds) == 1
     copy, sha, build_dir = env.builds[0]
-    assert sha == env.c2 and copy == env.home / "ui-build" / "1" / env.c2 and build_dir == env.home / "ui-build-cache" / "1"
+    assert sha == env.c2 and copy == env.home / "ui-build" / "1" / "ios" / env.c2 and build_dir == env.home / "ui-build-cache" / "1"
     assert env.runner.calls == 2  # one agent call per item on the same device
     prepares = [c for c in env.device.calls if c[0] == "prepare"]
     assert len(prepares) == 1 and prepares[0][2] == "vn.x.App"
@@ -160,7 +160,7 @@ def test_one_build_for_several_items(env):
 
 def test_the_build_copy_and_the_device_are_cleaned_up(env):
     env.run()
-    assert not (env.home / "ui-build" / "1" / env.c2).exists()
+    assert not (env.home / "ui-build" / "1" / "ios" / env.c2).exists()
     assert "ui-build" not in git(env.clone, "worktree", "list")
     assert env.device.calls[-1] == ("close",)
 
@@ -240,7 +240,7 @@ def test_agent_exception_charges_the_rest_of_max_usd_and_cleans_up(env):
     out = env.run()
     assert [e.status for e in out] == ["ok", "error"] and "agent" in out[1].summary
     assert env.store.cost_today() == pytest.approx(1.0)  # 0.2 spent + the 0.8 that was left
-    assert env.device.calls[-1] == ("close",) and not (env.home / "ui-build" / "1" / env.c2).exists()
+    assert env.device.calls[-1] == ("close",) and not (env.home / "ui-build" / "1" / "ios" / env.c2).exists()
 
 
 def test_timeout_charges_max_usd_and_marks_the_rest(tmp_path):
@@ -301,7 +301,7 @@ def test_build_failure_marks_error_and_cleans_up(env):
     out = env.run(build=failing)
     assert [e.status for e in out] == ["error", "error"] and "build failed" in out[0].summary and "no such module" in out[0].summary
     assert env.runner.calls == 0 and env.device.calls == []
-    assert not (env.home / "ui-build" / "1" / env.c2).exists() and "ui-build" not in git(env.clone, "worktree", "list")
+    assert not (env.home / "ui-build" / "1" / "ios" / env.c2).exists() and "ui-build" not in git(env.clone, "worktree", "list")
 
 
 def test_build_exception_is_an_error_row_not_a_crash(env):
@@ -315,7 +315,7 @@ def test_build_exception_is_an_error_row_not_a_crash(env):
 def test_missing_artifact_is_an_error(env):
     out = env.run(build=lambda *a, **k: (True, ""))
     assert [e.status for e in out] == ["error", "error"] and "no artifact" in out[0].summary
-    assert not (env.home / "ui-build" / "1" / env.c2).exists()
+    assert not (env.home / "ui-build" / "1" / "ios" / env.c2).exists()
 
 
 def test_device_failure_is_an_error_and_cleans_up(env):
@@ -369,7 +369,7 @@ def test_a_killed_run_is_charged_the_whole_budget(env):
         env.run()
     assert env.store.cost_today() == pytest.approx(1.0)
     assert env.store.evidence_running() == []
-    assert not (env.home / "ui-build" / "1" / env.c2).exists() and env.device.calls[-1] == ("close",)
+    assert not (env.home / "ui-build" / "1" / "ios" / env.c2).exists() and env.device.calls[-1] == ("close",)
 
 
 def test_the_unused_reservation_is_refunded_on_a_normal_end(env):
@@ -385,7 +385,7 @@ def test_a_live_pid_with_an_ancient_row_does_not_block_forever(env):
 
 
 def test_stale_build_copies_of_other_tips_are_swept(env):
-    stale = env.home / "ui-build" / "1" / env.c1
+    stale = env.home / "ui-build" / "1" / "ios" / env.c1
     git(env.clone, "worktree", "add", "-q", "--detach", str(stale), env.c1)
     env.run()
     assert not stale.exists() and str(stale) not in git(env.clone, "worktree", "list")
@@ -393,7 +393,7 @@ def test_stale_build_copies_of_other_tips_are_swept(env):
 
 def after_build(env, change):
     """A make_device that first applies `change` (runs on the event-loop thread, right after the build)."""
-    def make(project_id, uv):
+    def make(project_id, platform, target):
         change()
         return env.device
     return make
@@ -429,7 +429,7 @@ def test_a_timeout_keeps_the_screenshot_directory_in_the_row(tmp_path):
     env.runner = ShootThenHang(env)
     out = env.run()
     first = out[0]
-    assert first.status == "error" and first.dir == str(env.home / "evidence" / str(env.items[0].id) / env.c2)
+    assert first.status == "error" and first.dir == str(env.home / "evidence" / str(env.items[0].id) / env.c2 / "ios")
     assert (Path(first.dir) / "1.png").exists()
 
 
@@ -449,7 +449,7 @@ def test_an_interrupt_during_the_build_kills_it_and_cleans_up(env, monkeypatch):
 
     with pytest.raises(KeyboardInterrupt):
         env.run(build=interrupted)
-    assert killed and not (env.home / "ui-build" / "1" / env.c2).exists() and env.store.evidence_running() == []
+    assert killed and not (env.home / "ui-build" / "1" / "ios" / env.c2).exists() and env.store.evidence_running() == []
 
 
 def test_each_ui_verify_call_is_recorded_in_the_cost_log(env):
@@ -457,3 +457,131 @@ def test_each_ui_verify_call_is_recorded_in_the_cost_log(env):
     rows = env.store.calls_since(0)
     assert [(r["role"], r["item_id"], r["ok"]) for r in rows] == [("ui_verify", i.id, True) for i in env.items]
     assert all(r["usd"] == pytest.approx(0.2) and r["model"] == env.cfg.model for r in rows)
+
+
+# --- per platform ---
+
+from mr_agent.config import PlatformTarget  # noqa: E402
+from mr_agent.ui_verify.runner import pending_items  # noqa: E402
+
+
+def two_platforms(env):
+    ios = PlatformTarget(app_id="vn.x.App", device="iPhone 17 Pro", build_cmd="make", app_path="out/App.app")
+    android = PlatformTarget(app_id="vn.x.app", device="pixel_6", build_cmd="gradle", app_path="out/App.app",
+                             image="system-images;android-35;google_apis;arm64-v8a")
+    uv = env.cfg.projects[1].ui_verify
+    env.cfg.projects[1].ui_verify = UiVerifyConfig(enabled=True, max_usd=1.0, timeout_s=30,
+                                                   targets={"ios": ios, "android": android})
+    return uv
+
+
+def test_settled_on_ios_does_not_hide_missing_android_evidence(env):
+    two_platforms(env)
+    env.run(platform="ios")
+    assert pending_items(env.store, env.home, 1, 7, "ios") == []
+    assert [i.id for i in pending_items(env.store, env.home, 1, 7, "android")] == [i.id for i in env.items]
+
+
+def test_a_failed_row_of_the_same_platform_is_retried(env):
+    two_platforms(env)
+    env.run(platform="ios", build=lambda *a: (False, "boom"))
+    assert len(pending_items(env.store, env.home, 1, 7, "ios")) == 2
+
+
+def test_build_copies_and_evidence_are_per_platform(env):
+    two_platforms(env)
+    out = env.run(platform="android")
+    assert env.builds[0][0] == env.home / "ui-build" / "1" / "android" / env.c2
+    assert all(e.platform == "android" and Path(e.dir).name == "android" for e in out)
+
+
+def test_several_platforms_without_a_choice_is_an_error(env):
+    two_platforms(env)
+    with pytest.raises(ValueError, match="which one"):
+        env.run()
+
+
+def test_retention_removes_the_platform_directories(env):
+    from mr_agent.ui_verify.retention import forget_mr
+    two_platforms(env)
+    env.run(platform="ios")
+    env.run(platform="android")
+    removed = forget_mr(env.store, 1, 7, env.home)
+    assert removed and not (env.home / "evidence" / str(env.items[0].id)).exists()
+
+
+# --- android ---
+
+from mr_agent.ui_verify.android import AndroidEmulator  # noqa: E402
+from mr_agent.ui_verify.device import DeviceUnavailable  # noqa: E402
+from mr_agent.ui_verify.runner import _default_device  # noqa: E402
+
+
+def test_android_run_uses_the_android_target(env):
+    two_platforms(env)
+    seen = []
+    env.run(platform="android", make_device=lambda pid, plat, target: seen.append((pid, plat, target)) or env.device,
+            sdk_missing=lambda: [], image_installed=lambda i: True)
+    [(pid, plat, target)] = seen
+    assert (pid, plat, target.build_cmd, target.app_id) == (1, "android", "gradle", "vn.x.app")
+    assert env.device.calls[0][0] == "prepare" and env.device.calls[0][2] == "vn.x.app"
+
+
+def test_the_default_device_is_chosen_by_platform():
+    t = PlatformTarget(app_id="a", device="pixel_6", image="system-images;android-35;google_apis;arm64-v8a")
+    assert isinstance(_default_device(1, "android", t), AndroidEmulator)
+    assert not isinstance(_default_device(1, "ios", t), AndroidEmulator)
+
+
+def test_two_platforms_run_one_after_the_other_with_separate_budgets(env):
+    two_platforms(env)
+    env.run(platform="ios")
+    after_ios = env.store.cost_today()
+    env.run(platform="android", sdk_missing=lambda: [], image_installed=lambda i: True)
+    assert env.store.cost_today() == pytest.approx(after_ios + 0.4)  # 2 items x 0.2 each, reservation refunded
+    assert {e.platform for i in env.items for e in env.store.evidence_for_item(i.id)} == {"ios", "android"}
+
+
+@pytest.mark.parametrize("tool", ["adb", "emulator", "avdmanager"])
+def test_a_missing_android_tool_is_unavailable_before_the_build(env, tool):
+    two_platforms(env)
+    out = env.run(platform="android", sdk_missing=lambda: [tool], image_installed=lambda i: True)
+    assert {e.status for e in out} == {"unavailable"} and tool in out[0].summary and env.builds == []
+
+
+def test_a_missing_maestro_is_unavailable_for_android_too(env):
+    two_platforms(env)
+    out = env.run(platform="android", which=lambda n: None if n == "maestro" else "/x", sdk_missing=lambda: [], image_installed=lambda i: True)
+    assert {e.status for e in out} == {"unavailable"} and "maestro" in out[0].summary
+
+
+def test_a_missing_system_image_is_unavailable_with_the_fix(env):
+    two_platforms(env)
+
+    class NoImage:
+        device_id = "emulator-5580"
+
+        def prepare(self, artifact, app_id):
+            raise DeviceUnavailable('the system image is not installed; run: sdkmanager "system-images;android-35"')
+
+        def close(self):
+            pass
+
+    out = env.run(platform="android", make_device=lambda *a: NoImage(), sdk_missing=lambda: [], image_installed=lambda i: True)
+    assert {e.status for e in out} == {"unavailable"} and 'sdkmanager "system-images;android-35"' in out[0].summary
+
+
+def test_an_unconfigured_platform_returns_nothing(env):
+    assert env.run(platform="android") == []
+
+
+def test_the_flat_ios_config_works_unchanged(env):
+    out = env.run()
+    assert [e.status for e in out] == ["ok", "ok"] and {e.platform for e in out} == {"ios"}
+
+
+def test_a_missing_system_image_is_unavailable_before_the_build(env):
+    two_platforms(env)
+    out = env.run(platform="android", sdk_missing=lambda: [], image_installed=lambda i: False)
+    assert {e.status for e in out} == {"unavailable"} and env.builds == []
+    assert 'sdkmanager "system-images;android-35;google_apis;arm64-v8a"' in out[0].summary

@@ -16,6 +16,10 @@ class DeviceError(Exception):
     """A device command failed; the message holds the command and what it said."""
 
 
+class DeviceUnavailable(DeviceError):
+    """The device cannot be used on this machine for a reason the user fixes (a missing system image, say)."""
+
+
 @runtime_checkable
 class Device(Protocol):
     device_id: str

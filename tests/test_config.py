@@ -88,10 +88,9 @@ def test_validate_rejects_before_after():
         _enabled(baseline="before_after").validate()
 
 
-@pytest.mark.parametrize("platform", ["android", "web"])
-def test_validate_rejects_other_platforms_when_enabled(platform):
+def test_validate_rejects_web_when_enabled():
     with pytest.raises(ValueError, match="not supported yet"):
-        _enabled(platform=platform).validate()
+        _enabled(platform="web").validate()
 
 
 def test_validate_rejects_an_unknown_platform():
@@ -183,3 +182,92 @@ def test_require_checks_defaults_true_and_overrides_per_project():
     off = ProjectConfig(local_path="/x", policy_overrides={"require_checks": False})
     assert _policy_cfg(cfg, off).require_checks is False
     assert _policy_cfg(cfg, ProjectConfig(local_path="/x")).require_checks is True
+
+
+# --- per-platform targets (Android) ---
+
+from mr_agent.config import PlatformTarget  # noqa: E402
+
+ANDROID = dict(app_id="vn.x.app", device="pixel_6", build_cmd="./gradlew assembleDebug",
+               app_path="app/build/outputs/apk/debug/app-debug.apk", image="system-images;android-35;google_apis;arm64-v8a")
+IOS = dict(app_id="vn.x.App", device="iPhone 17 Pro", build_cmd="make", app_path="build/App.app")
+
+
+def _write(home_, body):
+    (config.home() / "config.toml").write_text('gitlab_url = "https://gl.example.com"\n[projects.7]\nlocal_path = "/x"\n' + body)
+
+
+def _tables(**platforms) -> UiVerifyConfig:
+    return UiVerifyConfig(enabled=True, targets={k: PlatformTarget(**v) for k, v in platforms.items()})
+
+
+def test_flat_ios_config_still_loads_and_resolves_to_one_target():
+    uv = _enabled()
+    uv.validate()
+    assert uv.resolved_targets() == {"ios": PlatformTarget(**IOS)}
+
+
+def test_platform_tables_load_into_targets(home):
+    _write(home, '[projects.7.ui_verify]\nenabled = true\n[projects.7.ui_verify.ios]\napp_id = "vn.x.App"\n'
+                 'device = "iPhone 17 Pro"\nbuild_cmd = "make"\napp_path = "build/App.app"\n'
+                 '[projects.7.ui_verify.android]\napp_id = "vn.x.app"\ndevice = "pixel_6"\n'
+                 'build_cmd = "./gradlew assembleDebug"\napp_path = "app/build/outputs/apk/debug/app-debug.apk"\n'
+                 'image = "system-images;android-35;google_apis;arm64-v8a"\n')
+    uv = config.load().projects[7].ui_verify
+    assert uv.resolved_targets() == {"ios": PlatformTarget(**IOS), "android": PlatformTarget(**ANDROID)}
+
+
+def test_platform_tables_round_trip_through_toml(home):
+    uv = _tables(ios=IOS, android=ANDROID)
+    config.save(Config(gitlab_url="https://gl.example.com", projects={7: ProjectConfig(local_path="/x", ui_verify=uv)}))
+    text = (config.home() / "config.toml").read_text()
+    assert "[projects.7.ui_verify.android]" in text and "targets" not in text
+    assert config.load().projects[7].ui_verify == uv
+
+
+def test_flat_android_config_is_accepted():
+    uv = UiVerifyConfig(enabled=True, platform="android", **ANDROID)
+    uv.validate()
+    assert uv.resolved_targets() == {"android": PlatformTarget(**ANDROID)}
+
+
+def test_mixing_flat_and_tables_is_rejected():
+    uv = _tables(android=ANDROID)
+    uv.app_id = "vn.x.App"
+    with pytest.raises(ValueError, match="flat form.*ui_verify.android"):
+        uv.validate()
+
+
+def test_web_is_still_rejected_in_either_form():
+    with pytest.raises(ValueError, match="not supported yet"):
+        _enabled(platform="web").validate()
+    with pytest.raises(ValueError, match="not supported yet"):
+        _tables(web=IOS).validate()
+
+
+@pytest.mark.parametrize("missing", ["app_id", "device", "build_cmd", "app_path", "image"])
+def test_android_requires_an_image_and_the_other_fields(missing):
+    with pytest.raises(ValueError, match=f"android.*{missing}|{missing}.*android"):
+        _tables(android={**ANDROID, missing: ""}).validate()
+
+
+def test_an_unknown_platform_table_is_rejected(home):
+    _write(home, '[projects.7.ui_verify]\nenabled = true\n[projects.7.ui_verify.symbian]\napp_id = "x"\n')
+    with pytest.raises(ValueError, match="symbian"):
+        config.load()
+
+
+def test_unknown_keys_inside_a_platform_table_warn(home, capsys):
+    _write(home, '[projects.7.ui_verify.android]\nnope = 1\n')
+    config.load()
+    assert "projects.7.ui_verify.android.nope" in capsys.readouterr().err
+
+
+def test_disabled_blocks_are_not_validated():
+    UiVerifyConfig(enabled=False, targets={"android": PlatformTarget()}).validate()
+
+
+@pytest.mark.parametrize("image", ["x", "system-images;android-35", "system-images;android-35;a;b;c", "../x;a;b;c"])
+def test_a_malformed_android_image_id_is_rejected(image):
+    with pytest.raises(ValueError, match="image"):
+        _tables(android={**ANDROID, "image": image}).validate()
