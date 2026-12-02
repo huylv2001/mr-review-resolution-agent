@@ -74,6 +74,30 @@ python3 -m venv .venv
 .venv/bin/pip install -e '.[dev]'     # installs the `mr-agent` command into .venv/bin
 ```
 
+### Run `mr-agent` from anywhere (no virtualenv to activate)
+
+The command lives in `.venv/bin`, so out of the box you would have to type its full path or activate the virtualenv in
+every terminal. One command puts it on your `PATH`:
+
+```bash
+scripts/install-cli.sh
+```
+
+It creates a symlink named `mr-agent` in a folder that is already on your `PATH` (`/opt/homebrew/bin`, `/usr/local/bin` or
+`~/.local/bin`) pointing at this checkout's `.venv/bin/mr-agent`. Open a new terminal and type `mr-agent --help` in any
+folder. It is safe to run again, never overwrites a real file, and tells you what to add to `PATH` if the folder it had to
+pick is not on it. Remove it with `scripts/install-cli.sh --uninstall`.
+
+Things to know:
+
+- The code still runs from this checkout, so `git pull` updates it. **Do not move or delete the checkout or its `.venv`**
+  (the link would break; re-run the script if you do).
+- The manual equivalent is `ln -s "$PWD/.venv/bin/mr-agent" /opt/homebrew/bin/mr-agent`.
+- The `/mr-review` skill (`scripts/install-skill.sh`) works either way: it uses `mr-agent` from the `PATH` and falls back to
+  the venv path it recorded.
+- Commands that start `mr-agent` by themselves (the auto UI verification) use the same Python as the running agent, so they
+  do not depend on the link.
+
 ## First run: `mr-agent setup`
 
 `mr-agent run` starts `setup` for you when no config exists. `mr-agent setup` asks for:
@@ -152,7 +176,7 @@ While something waits for you, nothing touches GitLab: the branch, patch and dra
 | `mr-agent trust` / `mr-agent trust promote CATEGORY` | See [Trust ladder](#trust-ladder) |
 | `mr-agent audit [--limit N]` | Newest audit entries first (default 50), known secrets redacted |
 | `mr-agent cost [--days N]` | Where the money went: calls, cost and failed-call charges by role and model, the most expensive items, today against the daily limit. See [Keeping costs down](#keeping-costs-down) |
-| `mr-agent ui-verify MR [--item ID] [--project ID] [--purge]` | Optional: build the MR's tip once and photograph the screen of each UI item that waits for approval. Slow and costs money; see [UI verification](#ui-verification-optional) |
+| `mr-agent ui-verify MR [--platform ios\|android] [--item ID] [--project ID] [--purge]` | Optional: build the MR's tip once and photograph the screen of each UI item that waits for approval. Slow and costs money; see [UI verification](#ui-verification-optional) |
 
 Notes:
 
@@ -266,26 +290,51 @@ permission) are audited and notified once. Design: `docs/specs/2026-12-01-auto-r
 
 ## UI verification (optional)
 
-`mr-agent ui-verify 597` builds the current tip of MR `!597` **once**, installs it on a dedicated iOS simulator
-(`mr-agent-<project id>`, never your own simulators), and lets a Claude subagent find the screen of each UI item that
+`mr-agent ui-verify 597` builds the current tip of MR `!597` **once**, installs it on a dedicated iOS simulator or Android emulator
+(`mr-agent-<project id>`, never your own devices), and lets a Claude subagent find the screen of each UI item that
 waits for approval **by itself** and photograph it. `mr-agent show ID` lists the screenshots and `/mr-review` describes
 them. It is evidence only: it never changes an item, a policy decision or a trust level, never uploads images to
-GitLab, and you still decide. Off by default; v1 supports iOS (Android and web come later).
+GitLab, and you still decide. Off by default; iOS and Android are supported, several platforms per project (web comes later).
 
-Prerequisites: Xcode, `maestro` 2.11 or newer on `PATH` (the agent drives the simulator through `maestro mcp`), and a
-`build_cmd` that builds your app for the simulator.
+Prerequisites: `maestro` 2.11 or newer on `PATH` (the agent drives the device through `maestro mcp`), a `build_cmd` per
+platform, and for iOS Xcode; for Android see [Android](#android) below.
 
 ```toml
 [projects.12345.ui_verify]                    # one block per project; a project without it is never verified
 enabled = true
-platform = "ios"
+# auto = false          # true: the scheduler starts it by itself (at most one run per MR per 30 minutes)
+# build_timeout_s = 3600, timeout_s = 900, max_usd = 1.0, max_steps = 40   # per platform run
+
+[projects.12345.ui_verify.ios]                # one table per platform you want verified
 app_id = "com.example.MyApp"                # bundle id of the app
 device = "iPhone 17 Pro"                    # simulator device type
 build_cmd = '''xcodebuild -scheme MyApp -destination "generic/platform=iOS Simulator" -derivedDataPath "$MR_AGENT_BUILD_DIR" build && rm -rf out && mkdir out && cp -R "$MR_AGENT_BUILD_DIR/Build/Products/Debug-iphonesimulator/MyApp.app" out/'''
 app_path = "out/MyApp.app"                  # must end up INSIDE the build copy: copy it there, as above
-# auto = false          # true: the scheduler starts it by itself (at most one run per MR per 30 minutes)
-# build_timeout_s = 3600, timeout_s = 900, max_usd = 1.0, max_steps = 40
 ```
+
+The older flat form (`platform`, `app_id`, `device`, `build_cmd`, `app_path` directly under `[projects.N.ui_verify]`)
+still works as a single target; it cannot be mixed with the per-platform tables.
+
+### Android
+
+```toml
+[projects.12345.ui_verify.android]
+app_id = "com.example.myapp"                # package name
+device = "pixel_6"                          # avdmanager device profile
+image = "system-images;android-35;google_apis;arm64-v8a"   # an image you have installed
+build_cmd = "./gradlew assembleDebug && mkdir -p out && cp app/build/outputs/apk/debug/app-debug.apk out/"
+app_path = "out/app-debug.apk"              # INSIDE the build copy, like iOS
+```
+
+Needs `maestro` on `PATH` and an Android SDK (`$ANDROID_HOME`, else `~/Library/Android/sdk`) with `platform-tools`,
+`emulator` and `cmdline-tools`. mr-agent takes `adb`, `emulator` and `avdmanager` **from that SDK, never from `PATH`**
+(Homebrew installs a different SDK that does not see your system images). It downloads nothing: install the image
+yourself, `sdkmanager "system-images;android-35;google_apis;arm64-v8a"`; a missing one is reported with that line.
+mr-agent creates its own AVD `mr-agent-<project id>`, boots it headless on a port from 5580 to 5680, erases it at every
+start and stops it at the end. Your own emulators and physical devices are never used or killed.
+
+`mr-agent ui-verify 597` runs every configured platform one after the other, each with its own budget; add
+`--platform android` to run only one. Evidence of a platform never hides missing evidence of the other.
 
 `build_cmd` runs in a detached copy of the commit (never in your MR worktree; `app_path` is looked up inside that copy and may not point outside it, so copy the `.app` there) with `MR_AGENT_SHA`, `MR_AGENT_DEVICE` and
 `MR_AGENT_BUILD_DIR` (a persistent per-project cache, so later builds are incremental). Only the build is sandboxed
@@ -293,7 +342,7 @@ app_path = "out/MyApp.app"                  # must end up INSIDE the build copy:
 dependencies must already be cached. `max_usd` is the total budget of one run; the spike measured about $0.50 for one
 small item, so raise it for MRs with several UI items. The whole `max_usd` is reserved when the agent session starts and the unused part is refunded when it ends normally, so a failed, timed-out or killed run is charged all of it.
 
-Evidence lives in `~/.config/mr-agent/evidence/<item>/<commit>/` (mode `0700`). It is deleted when the MR is merged or
+Evidence lives in `~/.config/mr-agent/evidence/<item>/<commit>/<platform>/` (mode `0700`). It is deleted when the MR is merged or
 closed, 14 days after the item ends, or at once with `mr-agent ui-verify --purge`.
 
 **Residual risk.** Controlling the simulator needs local daemons and a display, so the device tools run outside the
@@ -303,11 +352,14 @@ access), no `runFlow`, `openLink`, state or keychain commands, no file arguments
 the agent's own change and runs on the simulator with your Mac's network. Through the UI the model can still reach
 other apps on that simulator (Safari, Settings) and, with them, the network: `launchApp` is pinned to your app and
 `pressKey` is limited to Enter, Backspace and Tab, but edge swipes and links inside the app cannot be blocked. Treat
-the simulator as disposable (it is erased before every run) and do not sign in to anything on it.
+the simulator as disposable (it is erased before every run) and do not sign in to anything on it. On Android the
+emulator also reaches your Mac's loopback services through `10.0.2.2`, and Back can leave the app; the same advice
+applies (the AVD is erased at every start).
 
 Smoke checklist before relying on it: run the spike steps in `docs/specs/2026-12-01-ui-verifier-spike.md`; verify one
 MR end to end and open the screenshots; break `build_cmd` on purpose (expect `error: build failed`); kill the process
-mid-run and run again (the stale run is reaped); `ui-verify --purge`.
+mid-run and run again (the stale run is reaped); `ui-verify --purge`. For Android run the same checks with `--platform android`, plus: stop the Mac's own emulator
+(if any) before and after and confirm it is untouched, and that no `qemu`/`emulator` process of ours stays running.
 
 ## Delivery
 
@@ -319,12 +371,20 @@ Done by the next `mr-agent run` pass, in this order, each step idempotent:
    reply for secrets.
 3. Pushes **exactly the approved SHA** as a fast-forward of the source branch (never `HEAD`, never
    force).
-4. Waits for the GitLab pipeline of that commit (a pipeline that never appears is accepted only after a
-   180 s grace period). Red or canceled CI escalates the item and demotes the category; the commit stays
-   on the branch and nothing is replied or resolved.
+4. Waits for the GitLab pipeline of that commit. Only a **successful** pipeline counts as green. Red or
+   canceled CI escalates the item and demotes the category; the commit stays on the branch and nothing is
+   replied or resolved. If no pipeline appears within a 180 s grace period, or the pipeline was `skipped`,
+   there is **no CI result**: with `ci_required = true` (the default) the item is escalated ("no CI result for
+   the pushed commit") and nothing is posted; with `ci_required = false` (a project without CI) it is
+   delivered, but the evidence stays unknown, never green.
 5. Replies (signed `— 🤖 drafted by mr-agent`) and resolves the thread.
 
-Reply-only items (questions, `mr-agent reply`) skip the push and CI steps.
+Reply-only items (questions, `mr-agent reply`) skip the push and CI steps and write no CI evidence.
+
+If GitLab is unreachable (or answers 5xx) while `mr-agent run` is going, the agent does not stop: it notifies you once
+("GitLab is unreachable or failing"), waits longer after each failed pass (`poll_seconds`, doubling, at most 10 minutes),
+and notifies you once when it recovers. Any other unexpected error in a pass is contained the same way and written to the
+audit log as `error`. `mr-agent run --once` still raises, so a script sees the failure.
 
 ## Trust ladder
 
@@ -337,11 +397,13 @@ Autonomy is tracked per category: `rename_typo`, `null_check`, `add_test`, `smal
 | L2 | The category may be delivered automatically (only if policy has no other objection) |
 | L3 | Like L2, and `answer_question` may be delivered without approval |
 
-Evidence is recorded for every approved item: approved unchanged or edited, first-try green CI, thread
-reopened, commit reverted.
+Evidence is recorded for every delivered item: approved unchanged or edited, first-try green CI (unknown when
+no pipeline ran), thread reopened, commit reverted, and **who approved it**: `human` or `auto`. Only human-approved
+items extend a promotion streak. An auto-delivered item that stays clean neither extends nor breaks the streak (nobody
+reviewed it), but one that is reopened, reverted or rejected breaks it. `mr-agent trust` shows the AUTO count.
 
 - **L1 to L2:** 20 consecutive approved-unchanged items from at least 3 distinct MRs, no reopen/revert
-  within 14 days, first-try green CI rate >= 95 %.
+  within 14 days, first-try green CI rate >= 95 % (not required for `answer_question`: a reply has no CI).
 - **L2 to L3:** 50 consecutive items, spanning at least 30 days, same other conditions.
 - `mr-agent trust` lists level, streak, MRs, CI rate and what is still missing for each category.
 - `mr-agent trust promote CATEGORY` refuses (exit code 1, with the reasons) unless eligible, then asks
@@ -360,6 +422,12 @@ escalated. Escalation happens on: guard violations, reviewer verdict other than 
 `optional_suggestion`/`unclear`, a touched sensitive path, a diff larger than the limits, or failing
 build/test (after retries for flaky or lint-only failures). UI changes, category `other` and any level
 below L2 always require your approval.
+
+**Checks that did not run are never reported as passing.** If a project has no `lint_cmd`, `build_cmd` or `test_cmd`,
+`mr-agent show` prints `Checks: NOT RUN` (and `tests not run` when only some are configured) instead of "build ok", and
+with `require_checks = true` (the default) a code change is never auto-delivered, whatever the trust level: nothing
+verified it. A project that relies only on CI can opt out with
+`policy_overrides = { require_checks = false }`.
 
 ## Security model
 
@@ -473,6 +541,7 @@ trusted_reviewers = []             # usernames trusted regardless of project acc
 max_lines = 200
 max_files = 10
 max_retries = 2
+require_checks = true              # never auto-deliver a code change when no lint/build/test command is configured
 # sensitive_globs: always escalate. Default:
 #   **/migrations/**, **/auth/**, **/.gitlab-ci.yml, **/package.json, **/*.gradle*, **/Podfile*, **/Package.swift
 # ui_globs: flag as UI change. Default: **/*View*.swift, **/*Screen*.kt, **/*Screen*.swift, **/ui/**,
@@ -490,7 +559,8 @@ local_path = "/Users/you/code/my-app"   # required; absolute path (`~` is not ex
 build_cmd = "./gradlew assembleDebug"   # optional
 test_cmd = "./gradlew test"             # optional
 lint_cmd = "./gradlew ktlintCheck"      # optional
-# policy_overrides = { max_lines = 50 }  # optional, per-project policy values
+# ci_required = true                    # false: a project without CI (delivered without claiming a green pipeline)
+# policy_overrides = { max_lines = 50, require_checks = false }  # optional, per-project policy values
 ```
 
 A fast, dependency-free check for an iOS project is a Swift syntax check of the files the agent changed

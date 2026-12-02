@@ -42,7 +42,8 @@ Run the CLI as `mr-agent`; if it is not on PATH use `<repo>/.venv/bin/mr-agent`.
   marked as a UI change (they need a visual check) and every ESCALATED item. Say which IDs you will approve and
   which you left out and why, then run `mr-agent approve <those IDs>` once. Include a UI item only if the user
   names it or says "including UI".
-- **`ui-verify MR`**: run `mr-agent ui-verify MR` (add `--item ID` or `--project ID` only if the user said so). It
+- **`ui-verify MR`**: run `mr-agent ui-verify MR` (add `--item ID`, `--project ID` or `--platform ios|android` only if the user said so; without `--platform` every
+  configured platform runs one after the other). It
   builds the MR's tip once and photographs the screen of each UI item that waits for approval; it is slow (a build can
   take an hour) and costs money, so say that before running it and run it only when the user asked for it by name.
   Report each line it prints. It does not change any item; show the evidence afterwards with `show ID`.

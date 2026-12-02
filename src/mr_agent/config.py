@@ -10,34 +10,68 @@ from pathlib import Path
 import tomli_w
 
 
+PLATFORMS = ("ios", "android")
+_IMAGE_ID = re.compile(r"^system-images;android-[\w.]+;[\w-]+;[\w-]+$")
+_TARGET_FIELDS = ("app_id", "device", "build_cmd", "app_path", "image")
+
+
+@dataclass
+class PlatformTarget:
+    """Where and how to verify on one platform (the `[projects.N.ui_verify.<platform>]` table)."""
+    app_id: str = ""                 # ios bundle id / android package name
+    device: str = ""                 # ios: simulator device type name; android: avd device profile, e.g. "pixel_6"
+    build_cmd: str = ""
+    app_path: str = ""               # where build_cmd leaves the .app / .apk, relative to the build copy
+    image: str = ""                  # android only: an installed system-images;android-<api>;<variant>;<abi> id
+
+
 @dataclass
 class UiVerifyConfig:
-    """Optional UI verification of an MR on a device (spec 2026-12-01-ui-verifier-design.md). Off by default."""
+    """Optional UI verification of an MR on a device (specs 2026-12-01-ui-verifier-design.md, 2026-12-02-android-verify-design.md). Off by default."""
     enabled: bool = False
     auto: bool = False
-    platform: str = "ios"            # ios (v1) | android | web
-    app_id: str = ""                 # bundle id
-    device: str = ""                 # simulator device type name, e.g. "iPhone 17 Pro"
+    platform: str = "ios"            # flat form only: ios | android (web is not supported yet)
+    app_id: str = ""                 # flat form: bundle id
+    device: str = ""                 # flat form: simulator device type name, e.g. "iPhone 17 Pro"
     build_cmd: str = ""
     app_path: str = ""               # where build_cmd leaves the .app, relative to the build copy
+    image: str = ""                  # flat form, android only
     baseline: str = "after_only"
     build_timeout_s: int = 3600
     timeout_s: int = 900
     max_usd: float = 1.0
     max_steps: int = 40
+    targets: dict[str, PlatformTarget] = field(default_factory=dict)  # from the ios / android sub-tables
+
+    def _flat_used(self) -> list[str]:
+        return [n for n in _TARGET_FIELDS if getattr(self, n)]
+
+    def resolved_targets(self) -> dict[str, PlatformTarget]:
+        if self.targets:
+            return dict(self.targets)
+        return {self.platform: PlatformTarget(**{n: getattr(self, n) for n in _TARGET_FIELDS})}
 
     def validate(self) -> None:
         if not self.enabled:
             return
-        if self.platform not in ("ios", "android", "web"):
-            raise ValueError(f"ui_verify.platform {self.platform!r} is not one of ios, android, web")
-        if self.platform != "ios":
-            raise ValueError(f"ui_verify.platform {self.platform!r} is not supported yet (only ios)")
         if self.baseline != "after_only":
             raise ValueError(f"ui_verify.baseline {self.baseline!r} is not supported yet (only after_only)")
-        for name in ("app_id", "device", "build_cmd", "app_path"):
-            if not getattr(self, name):
-                raise ValueError(f"ui_verify.{name} is required when ui_verify is enabled")
+        if self.targets and self._flat_used():
+            raise ValueError("ui_verify mixes the flat form (" + ", ".join(self._flat_used())
+                             + ") with per-platform tables ("
+                             + ", ".join(f"ui_verify.{p}" for p in self.targets) + "); use one or the other")
+        for platform, target in self.resolved_targets().items():
+            if platform not in ("ios", "android", "web"):
+                raise ValueError(f"ui_verify.platform {platform!r} is not one of ios, android, web")
+            if platform not in PLATFORMS:
+                raise ValueError(f"ui_verify.platform {platform!r} is not supported yet (only ios, android)")
+            where = f"ui_verify.{platform}." if self.targets else "ui_verify."
+            required = ("app_id", "device", "build_cmd", "app_path") + (("image",) if platform == "android" else ())
+            for name in required:
+                if not getattr(target, name):
+                    raise ValueError(f"{where}{name} is required when ui_verify is enabled ({platform})")
+            if platform == "android" and not _IMAGE_ID.fullmatch(target.image):
+                raise ValueError(f"{where}image {target.image!r} is not a system-images;android-<api>;<variant>;<abi> package id")
 
 
 @dataclass
@@ -47,6 +81,7 @@ class ProjectConfig:
     test_cmd: str | None = None
     lint_cmd: str | None = None
     policy_overrides: dict = field(default_factory=dict)
+    ci_required: bool = True  # False: a project without CI; its items are delivered without claiming a green pipeline
     ui_verify: UiVerifyConfig | None = None
 
     def __post_init__(self) -> None:
@@ -58,6 +93,7 @@ class PolicyConfig:
     max_lines: int = 200
     max_files: int = 10
     max_retries: int = 2
+    require_checks: bool = True  # a code change is never auto-delivered when no lint/build/test command is configured
     sensitive_globs: list[str] = field(default_factory=lambda: [
         "**/migrations/**", "**/auth/**",
         "**/.gitlab-ci.yml", "**/package.json", "**/*.gradle*", "**/Podfile*", "**/Package.swift",
@@ -132,6 +168,15 @@ def _path() -> Path:
 def save(cfg: Config) -> None:
     d = {k: v for k, v in asdict(cfg).items() if v is not None}  # TOML has no null
     d["projects"] = {str(k): {kk: vv for kk, vv in v.items() if vv is not None} for k, v in d["projects"].items()}
+    for project in d["projects"].values():
+        uv = project.get("ui_verify")
+        if uv is not None:
+            targets = uv.pop("targets", {})
+            if targets:  # user-facing shape: [projects.N.ui_verify.<platform>], no empty flat keys
+                for name in _TARGET_FIELDS:
+                    uv.pop(name, None)
+                for platform, target in targets.items():
+                    uv[platform] = {k: v for k, v in target.items() if v or k != "image"}
     _path().write_text(tomli_w.dumps(d))
 
 
@@ -149,7 +194,14 @@ def _project(pid: int, raw: dict) -> ProjectConfig:
     uv = raw.pop("ui_verify", None)
     project = ProjectConfig(**_known(ProjectConfig, raw, f"projects.{pid}."))
     if uv is not None:
-        project.ui_verify = UiVerifyConfig(**_known(UiVerifyConfig, uv, f"projects.{pid}.ui_verify."))
+        uv = dict(uv)
+        targets = {}
+        for platform in [k for k, v in uv.items() if isinstance(v, dict)]:
+            table = uv.pop(platform)
+            if platform not in ("ios", "android", "web"):
+                raise ValueError(f"project {pid}: ui_verify.{platform} is not a platform table (use ios or android)")
+            targets[platform] = PlatformTarget(**_known(PlatformTarget, table, f"projects.{pid}.ui_verify.{platform}."))
+        project.ui_verify = UiVerifyConfig(**_known(UiVerifyConfig, uv, f"projects.{pid}.ui_verify."), targets=targets)
         try:
             project.ui_verify.validate()
         except ValueError as e:

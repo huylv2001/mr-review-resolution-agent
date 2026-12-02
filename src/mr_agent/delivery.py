@@ -40,8 +40,10 @@ _NO_DIFF_HASH = hashlib.sha256(b"").hexdigest()
 
 
 def approve(store: Store, item: WorkItem, reply_text: str | None, wt: Path, reply_only: bool = False,
-            notify: Callable[[str], None] | None = None) -> WorkItem:
+            notify: Callable[[str], None] | None = None, source: str = "human") -> WorkItem:
     """Record what the human approved: the final reply and the item's own validated commit.
+
+    `source` is "human" for an approval by the user and "auto" for an automatic delivery (trust evidence only).
 
     `reply_text` None keeps the draft. The diff hash covers base_sha..approved_sha, commit to commit.
     Reply-only items (a non code_change plan, or `reply_only=True` when the user chose to just reply) approve no
@@ -51,7 +53,10 @@ def approve(store: Store, item: WorkItem, reply_text: str | None, wt: Path, repl
     """
     draft = finalize_reply(item.plan.draft_reply if item.plan else "")
     final = draft if reply_text is None else finalize_reply(reply_text)
-    diff_rejected = reply_only and item.plan is not None and item.plan.kind == "code_change"
+    # Replying instead of a planned diff rejects the diff, unless the commit is already on the branch (it was pushed and
+    # then escalated, for example for lack of CI): then the user only resolves the thread by hand.
+    diff_rejected = (reply_only and item.plan is not None and item.plan.kind == "code_change"
+                     and _push_audited(store, item) is None)
     reply_only = reply_only or (item.plan is not None and item.plan.kind != "code_change")
     if not final.removesuffix(SIGNATURE).strip() and (reply_only or item.plan is None):
         raise ValueError("cannot approve an empty reply for a reply-only item")
@@ -67,7 +72,8 @@ def approve(store: Store, item: WorkItem, reply_text: str | None, wt: Path, repl
     store.transition(item, State.APPROVED, "approved")
     category = str(item.category or (item.plan.category if item.plan else None) or "other")
     edited = final != draft
-    trust.record(store, item.id, category, approved_unchanged=not (edited or diff_rejected), mr_key=_mr_key(item))
+    trust.record(store, item.id, category, approved_unchanged=not (edited or diff_rejected), mr_key=_mr_key(item),
+                 source=source)
     if diff_rejected or edited:
         trust.demote(store, category, "diff_rejected" if diff_rejected else "edited", notify=notify)
     return item
@@ -241,6 +247,14 @@ def _push_step(gl, store, item, cfg, wt, secrets) -> WorkItem:
     return store.transition(item, State.AWAITING_CI, "awaiting_ci")
 
 
+def _ci_required(cfg: Config, project_id: int) -> bool:
+    project = cfg.projects.get(project_id)
+    return True if project is None else project.ci_required
+
+
+NO_CI_REASON = "no CI result for the pushed commit (no pipeline ran or it was skipped); check it by hand"
+
+
 def _ci_step(gl, store, item, cfg, now, secrets, notify=None) -> WorkItem:
     if _pause_if_over(store, cfg, "usd_per_day"):
         return item
@@ -251,6 +265,7 @@ def _ci_step(gl, store, item, cfg, now, secrets, notify=None) -> WorkItem:
         return _escalate(store, item, [f"ci_failed ({status})"])
     if status == "manual":
         return _escalate(store, item, ["CI needs manual action"])
+    green = False
     if status is None:  # the pipeline may simply not exist yet right after the push
         pushed = _push_audited(store, item)
         if pushed is None:  # fail closed: start the grace period now instead of trusting a missing pipeline
@@ -258,13 +273,21 @@ def _ci_step(gl, store, item, cfg, now, secrets, notify=None) -> WorkItem:
             return item
         if (time.time() if now is None else now) - pushed["ts"] < NO_PIPELINE_GRACE_S:
             return item
-    elif status not in ("success", "skipped"):
+        # still no pipeline after the grace period: there is no CI result
+    elif status == "skipped":
+        pass  # the jobs were skipped: no CI result either
+    elif status == "success":
+        green = True
+    else:
         return item  # running / pending / anything unfinished: wait
 
     mr = gl.get_mr(item.project_id, item.mr_iid)
     if mr.state != "opened":
         return store.transition(item, State.SKIPPED, f"mr_{mr.state}")
-    trust.mark(store, item.id, "ci_green_first_try", True)
+    if green:
+        trust.mark(store, item.id, "ci_green_first_try", True)
+    elif _ci_required(cfg, item.project_id):
+        return _escalate(store, item, [NO_CI_REASON])  # never reported as green; the evidence stays unknown (NULL)
     if (stopped := _reply_and_resolve(gl, store, item, cfg, secrets)) is not None:
         return stopped
     return store.transition(item, State.DONE, "delivered")
@@ -283,7 +306,6 @@ def _reply_only_step(gl, store, item, cfg, secrets) -> WorkItem:
         return _escalate(store, item, reasons)
     if (stopped := _reply_and_resolve(gl, store, item, cfg, secrets)) is not None:
         return stopped
-    trust.mark(store, item.id, "ci_green_first_try", True)  # no CI applies to a reply (like R16)
     store.transition(item, State.DELIVERED, "replied")
     return store.transition(item, State.DONE, "delivered")
 

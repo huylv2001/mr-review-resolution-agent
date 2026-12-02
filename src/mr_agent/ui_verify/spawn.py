@@ -30,7 +30,7 @@ def maybe_spawn_verify(store: Store, cfg, project_id: int, mr_iid: int, *, popen
     if any(e["kind"] == "ui_verify_spawned" and e.get("project") == project_id and e.get("mr") == mr_iid
            and now - e["ts"] < SPAWN_COOLDOWN_S for e in store.audit_log()):
         return False
-    if not pending_items(store, home, project_id, mr_iid):
+    if not any(pending_items(store, home, project_id, mr_iid, p) for p in uv.resolved_targets()):
         return False
     log_dir = home / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)

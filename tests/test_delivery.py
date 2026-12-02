@@ -105,12 +105,66 @@ def test_happy_path_push_wait_ci_reply_resolve(env):
     assert row[0] == 1
 
 
-def test_no_pipeline_waits_then_counts_as_green(env):
+def _ci_evidence(env):
+    return env.store.conn.execute("SELECT ci_green_first_try FROM trust_evidence WHERE item_id=?",
+                                  (env.item.id,)).fetchone()[0]
+
+
+def test_no_pipeline_within_the_grace_period_still_waits(env):
     env.approve()
     env.step()
     assert env.step(now=time.time() + 60).state == State.AWAITING_CI and env.gl.calls == []
+
+
+def test_no_pipeline_after_the_grace_period_escalates_when_ci_is_required(env):
+    env.approve()
+    env.step()
+    assert env.step(now=time.time() + 200).state == State.ESCALATED
+    assert env.gl.calls == []  # nothing is posted: there is no CI result to stand behind
+    assert any("no CI result" in e["reason"] for e in env.kinds("transition"))
+    assert _ci_evidence(env) is None  # unknown, not green
+    assert env.kinds("trust_demote") == []  # and not a failure either
+
+
+def test_a_skipped_pipeline_escalates_when_ci_is_required(env):
+    env.approve()
+    env.step()
+    env.gl.set_pipeline(env.item.commit_sha, "skipped")
+    assert env.step().state == State.ESCALATED and env.gl.calls == []
+    assert _ci_evidence(env) is None
+
+
+def test_no_ci_delivers_without_claiming_green_when_ci_is_not_required(env):
+    env.cfg.projects[1].ci_required = False
+    env.approve()
+    env.step()
     assert env.step(now=time.time() + 200).state == State.DONE
-    assert env.store.conn.execute("SELECT ci_green_first_try FROM trust_evidence").fetchone()[0] == 1
+    assert [c[0] for c in env.gl.calls] == ["reply", "resolve"]
+    assert _ci_evidence(env) is None
+
+
+def test_a_skipped_pipeline_delivers_without_claiming_green_when_ci_is_not_required(env):
+    env.cfg.projects[1].ci_required = False
+    env.approve()
+    env.step()
+    env.gl.set_pipeline(env.item.commit_sha, "skipped")
+    assert env.step().state == State.DONE and _ci_evidence(env) is None
+
+
+def test_a_success_pipeline_is_the_only_green(env):
+    env.approve()
+    env.step()
+    env.gl.set_pipeline(env.item.commit_sha, "success")
+    assert env.step().state == State.DONE and _ci_evidence(env) == 1
+
+
+def test_a_pipeline_that_appears_after_escalation_changes_nothing(env):
+    env.approve()
+    env.step()
+    assert env.step(now=time.time() + 200).state == State.ESCALATED
+    env.gl.set_pipeline(env.item.commit_sha, "success")  # CI finally started and passed
+    assert env.step(now=time.time() + 400).state == State.ESCALATED  # the human decides; no silent green
+    assert env.gl.calls == [] and _ci_evidence(env) is None
 
 
 @pytest.mark.parametrize("status", ["failed", "canceled"])
@@ -224,13 +278,6 @@ def test_fork_mr_escalates(env):
     assert env.kinds("push") == []
 
 
-def test_pipeline_skipped_is_green(env):
-    env.approve()
-    env.step()
-    env.gl.set_pipeline(env.item.commit_sha, "skipped")
-    assert env.step().state == State.DONE
-
-
 def test_pipeline_manual_escalates(env):
     env.approve()
     env.step()
@@ -329,6 +376,7 @@ def test_reply_rate_limit_pauses(env):
     env.step()
     for _ in range(30):
         env.store.audit("reply", {"item": 0})
+    env.gl.set_pipeline(env.item.commit_sha, "success")
     assert env.step(now=time.time() + 200).state == State.AWAITING_CI
     assert env.store.get_flag("paused") == "limit:reply_per_day"
     assert env.gl.calls == []
@@ -341,7 +389,8 @@ def test_resume_after_crash_mid_delivery(env):
     # crash: process restarts and reloads the item from the store
     env.item = env.store.get(env.item.id)
     assert env.item.state == State.AWAITING_CI
-    assert env.step(now=time.time() + 200).state == State.DONE
+    env.gl.set_pipeline(env.item.commit_sha, "success")
+    assert env.step().state == State.DONE
     env.item = env.store.get(env.item.id)
     assert git(env.remote, "rev-parse", "refs/heads/feature/x") == pushed
     assert len(env.kinds("push")) == 1 and [c[0] for c in env.gl.calls] == ["reply", "resolve"]
@@ -352,7 +401,8 @@ def test_resume_after_crash_between_reply_and_resolve(env):
     env.step()
     env.gl.reply(1, 7, "d1", env.item.reply_text)  # reply landed, process died before resolve
     env.gl.calls.clear()
-    assert env.step(now=time.time() + 200).state == State.DONE
+    env.gl.set_pipeline(env.item.commit_sha, "success")
+    assert env.step().state == State.DONE
     assert [c[0] for c in env.gl.calls] == ["resolve"]
 
 
@@ -535,7 +585,8 @@ def test_no_pipeline_without_push_audit_fails_closed(env):
     assert env.step(now=time.time() + 10_000).state == State.AWAITING_CI
     assert env.gl.calls == []
     assert [e["recovered"] for e in env.kinds("push")] == [True]
-    assert env.step(now=time.time() + 200).state == State.DONE
+    # the grace period restarted at the recovered push audit; once it is over there is still no pipeline: no CI result
+    assert env.step(now=time.time() + 200).state == State.ESCALATED
 
 
 def test_error_redacts_short_secret_literal(env, monkeypatch):
@@ -685,11 +736,48 @@ def test_ci_failed_demotion_is_notified(env):
     assert seen == ["trust: null_check demoted to L1 (ci_failed)"]
 
 
-def test_reply_only_delivery_counts_as_green_ci(env):
+def test_reply_only_items_write_no_ci_evidence(env):
     make_question(env)
     env.approve()
     assert env.step().state == State.DONE
     row = env.store.conn.execute("SELECT ci_green_first_try FROM trust_evidence WHERE item_id=?",
                                  (env.item.id,)).fetchone()
-    assert row[0] == 1
+    assert row[0] is None  # a reply has no CI: not evidence of a green pipeline
 
+
+
+# --- trust evidence source ---
+
+def _source(env):
+    return env.store.conn.execute("SELECT source FROM trust_evidence WHERE item_id=?", (env.item.id,)).fetchone()[0]
+
+
+def test_approve_records_a_human_source_by_default(env):
+    env.approve()
+    assert _source(env) == "human"
+
+
+def test_approve_can_record_an_automatic_source(env):
+    env.item = delivery.approve(env.store, env.item, None, env.wt, source="auto")
+    assert _source(env) == "auto"
+
+
+# --- a pushed item that was escalated for lack of CI ---
+
+def test_replying_to_an_escalated_pushed_item_is_not_a_rejected_diff(env):
+    env.approve()
+    env.step()
+    assert env.step(now=time.time() + 200).state == State.ESCALATED  # pushed, but no CI result
+    for to in (State.TRIAGED, State.PLANNED, State.IMPLEMENTING, State.VALIDATING, State.AWAITING_APPROVAL):
+        env.store.transition(env.item, to, "test: what `mr-agent reply` does")
+    item = delivery.approve(env.store, env.item, None, env.wt, reply_only=True)
+    assert item.state == State.APPROVED
+    row = env.store.conn.execute("SELECT approved_unchanged FROM trust_evidence WHERE item_id=?", (item.id,)).fetchone()
+    assert row[0] == 1  # the commit was accepted (it is on the branch): not "the diff was rejected"
+    assert env.kinds("trust_demote") == [] or all(e["reason"] != "diff_rejected" for e in env.kinds("trust_demote"))
+
+
+def test_replying_instead_of_an_unpushed_diff_is_still_a_rejection(env):
+    item = delivery.approve(env.store, env.item, None, env.wt, reply_only=True)
+    row = env.store.conn.execute("SELECT approved_unchanged FROM trust_evidence WHERE item_id=?", (item.id,)).fetchone()
+    assert row[0] == 0 and any(e["reason"] == "diff_rejected" for e in env.kinds("trust_demote"))

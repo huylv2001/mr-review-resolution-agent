@@ -869,3 +869,42 @@ def test_a_failed_agent_call_is_recorded_as_charged_in_full(make_orch):
     o.run_once()
     [row] = o.store.calls_since(0)
     assert row["role"] == "plan" and row["ok"] is False and row["usd"] == pytest.approx(o.cfg.limits.usd_per_call)
+
+
+# --- trust evidence source ---
+
+def test_an_auto_delivered_item_is_recorded_as_auto(make_orch):
+    o = make_orch()
+    set_level(o.store, "null_check", 2)  # L2: null_check may be delivered without approval
+    o.run_once()
+    item = o.item("d1")
+    assert item.state in (State.AWAITING_CI, State.DONE, State.ESCALATED)  # it was delivered, nobody approved it
+    assert o.store.conn.execute("SELECT source FROM trust_evidence WHERE item_id=?", (item.id,)).fetchone()[0] == "auto"
+
+
+def test_a_human_approval_is_recorded_as_human(orch):
+    orch.run_once()
+    item = delivery.approve(orch.store, orch.item("d1"), None, orch.wt)
+    assert orch.store.conn.execute("SELECT source FROM trust_evidence WHERE item_id=?",
+                                   (item.id,)).fetchone()[0] == "human"
+
+
+# --- which checks ran ---
+
+def test_the_report_records_which_checks_ran(orch):
+    orch.run_once()
+    assert orch.item("d1").report.checks_run == ["test"]  # the harness configures test_cmd only
+
+
+def test_a_project_without_any_check_records_an_empty_list(make_orch):
+    o = make_orch()
+    o.cfg.projects[1].test_cmd = None
+    o.run_once()
+    assert o.item("d1").report.checks_run == []
+
+
+def test_a_reply_only_report_has_no_checks_run(make_orch):
+    plan = dict(CODE_PLAN, kind="question", category="answer_question", draft_reply="Because it is shared.")
+    o = make_orch(runner=FakeRunner(plans=[plan]))
+    o.run_once()
+    assert o.item("d1").report.checks_run is None  # not applicable to a reply

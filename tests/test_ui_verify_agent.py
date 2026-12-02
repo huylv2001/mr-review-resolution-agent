@@ -176,3 +176,20 @@ def test_agent_env_has_no_gitlab_token(monkeypatch):
 def test_a_runner_exception_propagates_so_the_caller_can_charge_the_budget():
     with pytest.raises(RuntimeError, match="boom"):
         call(ScriptedRunner(raises=RuntimeError("boom")))
+
+
+def _platform_call(runner, platform):
+    return asyncio.run(verify_screens(runner, Device(), APP, targets(), Config(gitlab_url="https://gl.example.com"),
+                                      UiVerifyConfig(), 1.0, lambda: None, [], platform))
+
+
+def test_the_prompt_names_the_platform():
+    r = ScriptedRunner(GOOD)
+    _platform_call(r, "android")
+    assert "an Android emulator" in r.prompt and "package name" in r.prompt and "iOS" not in r.prompt
+
+
+def test_default_platform_wording_is_unchanged_for_ios():
+    r = ScriptedRunner(GOOD)
+    call(r)
+    assert "an iOS simulator" in r.prompt and "Android" not in r.prompt

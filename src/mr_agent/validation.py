@@ -76,6 +76,12 @@ def _run(wt: Path, cmd: str | None, timeout_s: int, profile: str) -> bool:
     return proc.returncode == 0
 
 
+def configured_checks(project: ProjectConfig) -> list[str]:
+    """The checks `run_checks` really runs for this project, in order. Empty: nothing verifies a change."""
+    return [name for name, cmd in (("lint", project.lint_cmd), ("build", project.build_cmd), ("test", project.test_cmd))
+            if cmd is not None]
+
+
 def run_checks(wt: Path, project: ProjectConfig, timeout_s: int) -> tuple[bool, bool, bool, bool]:
     """Returns (build_ok, tests_ok, flaky, lint_only). A lint failure counts against build_ok.
 

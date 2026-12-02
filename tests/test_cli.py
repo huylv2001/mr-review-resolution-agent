@@ -76,6 +76,7 @@ def test_run_fake_builds_fake_gitlab_without_config(home, repos, monkeypatch):
     assert r.exit_code == 0, r.output
     ctx = seen[0]
     assert type(ctx.gl).__name__ == "FakeGitLab" and 1 in ctx.cfg.projects
+    assert ctx.cfg.projects[1].ci_required is False  # the fixture has no pipelines: the offline trial must reach DONE
     assert (Path(ctx.cfg.projects[1].local_path) / ".git").exists()
     assert ctx.token()  # delivery needs a non-empty (fake) token
 
@@ -617,7 +618,7 @@ def test_ui_verify_runs_and_prints_one_line_per_item(home, monkeypatch):
     r = invoke("ui-verify", "7")
     assert r.exit_code == 0, r.output
     assert calls == [(1, 7, None)]
-    assert f"item {item.id}: ok" in r.output and "the badge is top-left" in r.output
+    assert f"item {item.id} [ios]: ok" in r.output and "the badge is top-left" in r.output
 
 
 def test_ui_verify_item_option_limits_the_run(home, monkeypatch):
@@ -837,3 +838,175 @@ def test_a_note_with_a_mention_is_refused_before_anything_is_changed(home):
     r = invoke("skip", str(item.id), "--note", "ask @bob")
     assert r.exit_code == 1 and "mention" in r.output
     assert store.get(item.id).state == State.AWAITING_APPROVAL and store.notices_list() == []
+
+
+def test_trust_listing_shows_how_many_auto_delivered_items_were_not_counted(home):
+    store = Store(home / "state.db")
+    for i in range(3):
+        trust.record(store, i + 1, "rename_typo", True, f"mr{i}", source="auto")
+    trust.record(store, 10, "rename_typo", True, "mr9")
+    r = invoke("trust")
+    assert r.exit_code == 0 and "AUTO" in r.output and "auto-delivered" in r.output
+    line = next(l for l in r.output.splitlines() if l.startswith("rename_typo"))
+    assert "3" in line.split()  # the AUTO column
+
+
+# --- show: checks that did not run ---
+
+def _show_with(home, checks_run, **kw):
+    from mr_agent.models import ValidationReport
+    store, item = new_item(home, kind="code_change", category=Category.null_check)
+    item.report = ValidationReport(True, True, False, False, "resolves", "ok", "DIFF", 3, ["a.py"], [],
+                                   checks_run=checks_run)
+    store.save(item)
+    return invoke("show", str(item.id)).output
+
+
+def test_show_says_checks_were_not_run(home):
+    out = _show_with(home, [])
+    assert "Checks: NOT RUN" in out and "build ok" not in out and "tests ok" not in out
+
+
+def test_show_names_a_check_that_was_not_run(home):
+    out = _show_with(home, ["lint"])
+    assert "build ok" in out and "tests not run" in out
+
+
+def test_show_lists_both_when_everything_ran(home):
+    out = _show_with(home, ["lint", "build", "test"])
+    assert "build ok, tests ok" in out
+
+
+def test_show_without_checks_information_is_unchanged(home):
+    out = _show_with(home, None)
+    assert "build ok, tests ok" in out and "NOT RUN" not in out
+
+
+def test_an_older_stored_report_without_checks_run_loads(home):
+    import json
+    store, item = new_item(home, kind="code_change", category=Category.null_check)
+    old = {"build_ok": True, "tests_ok": True, "flaky": False, "lint_only": False, "reviewer_verdict": "resolves",
+           "reviewer_notes": "n", "diff": "d", "lines_changed": 1, "files_changed": ["a.py"], "violations": []}
+    store.conn.execute("UPDATE items SET report=? WHERE id=?", (json.dumps(old), item.id))
+    store.conn.commit()
+    assert store.get(item.id).report.checks_run is None
+    assert "build ok, tests ok" in invoke("show", str(item.id)).output
+
+
+def test_skip_of_an_item_with_a_pushed_commit_does_not_say_nothing_changed(home):
+    store, item = new_item(home, state=State.ESCALATED, kind="code_change", category=Category.null_check,
+                           commit_sha="c" * 40)
+    store.audit("push", {"item": item.id, "branch": "feature/x", "sha": "c" * 40})
+    _notices_on(home)
+    invoke("skip", str(item.id), "--note", "checked by hand, it is fine")
+    [n] = store.notices_list()
+    assert "already pushed" in n["text"] and "Nothing was changed" not in n["text"] and "checked by hand" in n["text"]
+
+
+def test_skip_of_an_item_with_no_pushed_commit_keeps_the_default_wording(home):
+    store, item = new_item(home)
+    _notices_on(home)
+    invoke("skip", str(item.id))
+    assert "Nothing was changed" in store.notices_list()[0]["text"]
+
+
+# --- ui-verify --platform ---
+
+def _platform_config(*platforms):
+    ios = config.PlatformTarget(app_id="vn.x.App", device="iPhone 17 Pro", build_cmd="make", app_path="b/App.app")
+    android = config.PlatformTarget(app_id="vn.x.app", device="pixel_6", build_cmd="gradle", app_path="a.apk",
+                                    image="system-images;android-35;google_apis;arm64-v8a")
+    targets = {p: {"ios": ios, "android": android}[p] for p in platforms}
+    uv = config.UiVerifyConfig(enabled=True, targets=targets)
+    config.save(config.Config(gitlab_url="https://gl.example.com",
+                              projects={1: config.ProjectConfig(local_path="/x", ui_verify=uv)}))
+
+
+def _platform_fake(rows, seen):
+    async def fake(store, cfg, agent_runner, home, project_id, mr_iid, **kw):
+        seen.append(kw.get("platform"))
+        return rows(store, kw.get("platform"))
+    return fake
+
+
+def _row(store, item, platform, status="ok"):
+    eid = store.evidence_start(item.id, "a" * 40, platform, 1, 1.0)
+    store.evidence_finish(eid, status, "", f"{platform} summary", [])
+    return store.evidence_for_item(item.id)[0]
+
+
+def test_ui_verify_runs_every_configured_platform_in_order(home, monkeypatch):
+    store, item = new_item(home, kind="code_change", category=Category.null_check)
+    _platform_config("ios", "android")
+    seen = []
+    monkeypatch.setattr(cli, "verify_mr", _platform_fake(lambda s, p: [_row(s, item, p)], seen))
+    r = invoke("ui-verify", "7")
+    assert seen == ["ios", "android"] and r.exit_code == 0, r.output
+    assert f"item {item.id} [ios]: ok" in r.output and f"item {item.id} [android]: ok" in r.output
+
+
+def test_platform_option_runs_only_that_platform(home, monkeypatch):
+    store, item = new_item(home, kind="code_change", category=Category.null_check)
+    _platform_config("ios", "android")
+    seen = []
+    monkeypatch.setattr(cli, "verify_mr", _platform_fake(lambda s, p: [_row(s, item, p)], seen))
+    assert invoke("ui-verify", "7", "--platform", "android").exit_code == 0 and seen == ["android"]
+
+
+def test_an_unconfigured_platform_is_an_error_listing_the_configured_ones(home, monkeypatch):
+    new_item(home, kind="code_change", category=Category.null_check)
+    _platform_config("ios")
+    seen = []
+    monkeypatch.setattr(cli, "verify_mr", _platform_fake(lambda s, p: [], seen))
+    r = invoke("ui-verify", "7", "--platform", "android")
+    assert r.exit_code == 1 and "android" in r.output and "ios" in r.output and seen == []
+
+
+def test_exit_code_is_1_if_any_platform_failed_but_the_others_still_ran(home, monkeypatch):
+    store, item = new_item(home, kind="code_change", category=Category.null_check)
+    _platform_config("ios", "android")
+    seen = []
+    monkeypatch.setattr(cli, "verify_mr", _platform_fake(
+        lambda s, p: [_row(s, item, p, "error" if p == "ios" else "ok")], seen))
+    r = invoke("ui-verify", "7")
+    assert r.exit_code == 1 and seen == ["ios", "android"]
+
+
+def test_a_single_platform_project_needs_no_option(home, monkeypatch):
+    store, item = new_item(home, kind="code_change", category=Category.null_check)
+    _platform_config("android")
+    seen = []
+    monkeypatch.setattr(cli, "verify_mr", _platform_fake(lambda s, p: [_row(s, item, p)], seen))
+    assert invoke("ui-verify", "7").exit_code == 0 and seen == ["android"]
+
+
+def test_nothing_to_verify_message_names_the_platform(home, monkeypatch):
+    new_item(home, kind="code_change", category=Category.null_check)
+    _platform_config("ios", "android")
+    monkeypatch.setattr(cli, "verify_mr", _platform_fake(lambda s, p: [], []))
+    r = invoke("ui-verify", "7")
+    assert "on ios" in r.output and "on android" in r.output
+
+
+def test_show_keeps_each_platform_visible_and_names_the_one_without_evidence(ready):
+    orch, item = ready
+    _platform_config("ios", "android")
+    _row_at = lambda platform, status: _evidence_platform(orch.store, item, platform, status)  # noqa: E731
+    _row_at("ios", "ok")
+    for _ in range(3):
+        _row_at("android", "error")
+    out = invoke("show", str(item.id)).output
+    assert "ok, ios" in out and out.count("error, android") == 3
+
+
+def test_show_says_when_a_configured_platform_has_no_evidence(ready):
+    orch, item = ready
+    _platform_config("ios", "android")
+    _evidence_platform(orch.store, item, "ios", "ok")
+    out = invoke("show", str(item.id)).output
+    assert "ok, ios" in out and "android: no evidence for the current build" in out
+
+
+def _evidence_platform(store, item, platform, status):
+    eid = store.evidence_start(item.id, item.commit_sha, platform, 1, 1.0)
+    store.evidence_finish(eid, status, "", f"{platform} {status}", [])

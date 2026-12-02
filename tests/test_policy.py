@@ -91,3 +91,39 @@ def test_trust_category():
     from mr_agent.policy import trust_category
     assert trust_category(plan(kind="question", category=Category.other)) == Category.answer_question
     assert trust_category(plan()) == Category.rename_typo
+
+
+# --- no checks configured is not success ---
+
+def test_a_code_change_with_no_checks_needs_approval_even_at_level_2():
+    d = decide(plan(), report(checks_run=[]), CFG, 2, 0)
+    assert d.action == "require_approval" and "no lint/build/test command is configured" in d.reasons[0]
+
+
+def test_the_same_change_with_a_check_auto_delivers_at_level_2():
+    assert decide(plan(), report(checks_run=["test"]), CFG, 2, 0).action == "auto_deliver"
+
+
+def test_require_checks_false_allows_auto_delivery_without_checks():
+    assert decide(plan(), report(checks_run=[]), PolicyConfig(require_checks=False), 2, 0).action == "auto_deliver"
+
+
+def test_reports_without_checks_information_are_not_affected():
+    assert decide(plan(), report(), CFG, 2, 0).action == "auto_deliver"  # None: older report or not applicable
+
+
+def test_a_question_is_not_a_code_change_so_checks_do_not_apply():
+    q = plan(kind="question", category=Category.answer_question)
+    assert decide(q, report(checks_run=[]), CFG, 3, 0).action == "auto_deliver"
+
+
+def test_the_no_checks_reason_shows_before_the_trust_level_reason():
+    d = decide(plan(), report(checks_run=[]), CFG, 1, 0)
+    assert d.action == "require_approval" and "no lint/build/test command" in d.reasons[0]
+
+
+def test_ui_and_other_keep_their_own_reasons_first():
+    ui = decide(plan(), report(files_changed=["app/LoginView.swift"], checks_run=[]), CFG, 3, 0)
+    assert "UI change" in ui.reasons[0]
+    other = decide(plan(category=Category.other), report(checks_run=[]), CFG, 3, 0)
+    assert "other" in other.reasons[0]

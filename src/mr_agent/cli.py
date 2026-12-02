@@ -90,7 +90,7 @@ def _fake_gitlab(fixture: Path, remote: Path) -> tuple[FakeGitLab, Config]:
         clone = config.home() / "fake-clone"
         if not clone.exists():
             subprocess.run(["git", "clone", "-q", str(remote), str(clone)], check=True, capture_output=True)
-        cfg.projects[project_id] = ProjectConfig(local_path=str(clone))
+        cfg.projects[project_id] = ProjectConfig(local_path=str(clone), ci_required=False)  # the fixture has no pipelines
     return gl, cfg
 
 
@@ -124,14 +124,47 @@ def _approved_diff(i: WorkItem) -> str | None:
         return None
 
 
+def _checks_line(r) -> str:
+    """The `show` line about the checks. A check that did not run is never reported as ok."""
+    size = f"{r.lines_changed} lines in {len(r.files_changed)} files"
+    flaky = " (flaky)" if r.flaky else ""
+    if r.checks_run is None:  # an older report, or a reply: nothing is known, keep the old wording
+        return (f"\nChecks: build {'ok' if r.build_ok else 'FAILED'}, tests {'ok' if r.tests_ok else 'FAILED'}"
+                f"{flaky}, {size}")
+    if not r.checks_run:
+        return (f"\nChecks: NOT RUN (no lint, build or test command is configured for this project; "
+                f"nothing verified the change), {size}")
+
+    def status(ran: bool, ok: bool) -> str:
+        return "not run" if not ran else ("ok" if ok else "FAILED")
+
+    build = status("lint" in r.checks_run or "build" in r.checks_run, r.build_ok)
+    tests = status("test" in r.checks_run, r.tests_ok)
+    return f"\nChecks: build {build}, tests {tests}{flaky}, {size}"
+
+
 def _evidence_lines(store: Store, i: WorkItem) -> list[str]:
     """The UI evidence section of `show`: newest results first, older builds marked, image paths listed."""
-    rows = store.evidence_for_item(i.id)[:3]
-    if not rows:
+    all_rows = store.evidence_for_item(i.id)
+    if not all_rows:
         return []
+    per_platform: dict[str, int] = {}
+    rows = []
+    for e in all_rows:  # newest first: keep the newest three of EACH platform, so one never hides another
+        if per_platform.get(e.platform, 0) < 3:
+            per_platform[e.platform] = per_platform.get(e.platform, 0) + 1
+            rows.append(e)
     wt = _worktree(i)
     tip = tip_sha_of(store, wt, i.project_id, i.mr_iid) if wt.exists() else None
     out: list[str] = []
+    try:
+        cfg = config.load()
+        uv = cfg.projects[i.project_id].ui_verify if cfg and i.project_id in cfg.projects else None
+    except Exception:
+        uv = None
+    for platform in (uv.resolved_targets() if uv is not None else {}):
+        if tip and not any(e.platform == platform and e.tip_sha == tip for e in all_rows):
+            out.append(f"\nUI evidence: {platform}: no evidence for the current build")
     for e in rows:
         older = " (older build)" if tip and e.tip_sha != tip else ""
         out.append(f"\nUI evidence ({e.status}, {e.platform}, build {e.tip_sha[:10]}){older}: {e.summary}")
@@ -159,8 +192,7 @@ def show(item_id: int = typer.Argument(..., metavar="ID")) -> None:
         out.append(f"Files: {', '.join(i.plan.files) or '-'}")
     if i.report:
         r = i.report
-        out.append(f"\nChecks: build {'ok' if r.build_ok else 'FAILED'}, tests {'ok' if r.tests_ok else 'FAILED'}"
-                   f"{' (flaky)' if r.flaky else ''}, {r.lines_changed} lines in {len(r.files_changed)} files")
+        out.append(_checks_line(r))
         out.append(f"Reviewer ({r.reviewer_verdict}): {r.reviewer_notes}")
         if r.violations:
             out.append("Violations:\n" + "\n".join(f"  - {v}" for v in r.violations))
@@ -197,12 +229,12 @@ def _require_move(item: WorkItem, to: State) -> None:
 _NOTICE_HINT = (" A reason will be posted on the thread and the thread resolved on the next pass of `mr-agent run`.")
 
 
-def _notice_for(item: WorkItem, kind: str, note: str) -> str | None:
+def _notice_for(store: Store, item: WorkItem, kind: str, note: str) -> str | None:
     """The reply to post for `kind` when skip_notices is on (checked now, so a bad note changes nothing); else None."""
     cfg = config.load()
     if cfg is None or not cfg.skip_notices:
         return None
-    text = notice_text(kind, note)
+    text = notice_text(kind, note, pushed=delivery._push_audited(store, item) is not None)
     if (problems := notice_problems(text, known_secrets())):
         fail("The reason cannot be posted: " + "; ".join(problems))
     return text
@@ -299,7 +331,7 @@ def reject(item_id: int = typer.Argument(..., metavar="ID"),
     store = open_store()
     item = get_item(store, item_id)
     _require_move(item, State.REJECTED)
-    text = _notice_for(item, "rejected", note)
+    text = _notice_for(store, item, "rejected", note)
     _discard_commit(store, item)
     _move(store, item, State.REJECTED, f"rejected: {note}" if note else "rejected")
     store.audit("reject", {"item": item.id, "note": note})
@@ -336,7 +368,7 @@ def skip(item_id: int = typer.Argument(..., metavar="ID"),
     store = open_store()
     item = get_item(store, item_id)
     _require_move(item, State.SKIPPED)
-    text = _notice_for(item, "skipped", note)
+    text = _notice_for(store, item, "skipped", note)
     _discard_commit(store, item)
     _move(store, item, State.SKIPPED, "skipped by user")
     queued = _queue_notice(store, item, "skipped", text)
@@ -401,6 +433,7 @@ def ui_verify(
     mr: int | None = typer.Argument(None, metavar="MR", help="MR number (!597 is 597)."),
     item: int | None = typer.Option(None, "--item", help="Only this item."),
     project: int | None = typer.Option(None, "--project", help="Project id (needed when several are monitored)."),
+    platform: str | None = typer.Option(None, "--platform", help="Only this platform (ios or android); default: every configured one."),
     purge: bool = typer.Option(False, "--purge", help="Delete all UI evidence and exit."),
 ) -> None:
     """Build an MR's current tip once and let the agent photograph the screen of each UI item that waits for approval.
@@ -426,18 +459,28 @@ def ui_verify(
         signal.signal(signal.SIGTERM, _raise_interrupt)
     except ValueError:  # not the main thread
         pass
-    rows = asyncio.run(verify_mr(store, cfg, SdkRunner(), config.home(), project, mr,
-                                 item_ids=[item] if item is not None else None))
-    if not rows:
-        typer.echo(f"Nothing to verify for !{mr}: no item waits for approval with a UI change and without evidence "
-                   "for the current build.")
-        return
-    if all(e.status == "running" for e in rows):
-        typer.echo(f"Another verification is already running (pid {rows[0].pid}); try again when it ends.")
-        return
-    for e in rows:
-        typer.echo(terminal_safe(f"item {e.item_id}: {e.status} — {e.summary}"))
-    if any(e.status in ("error", "unavailable") for e in rows):
+    uv = cfg.projects[project].ui_verify if project in cfg.projects else None
+    configured = list(uv.resolved_targets()) if uv is not None else []
+    if platform is not None and platform not in configured:
+        fail(f"Platform {platform!r} is not configured for project {project} (configured: "
+             f"{', '.join(configured) or 'none'}).")
+    platforms: list[str | None] = [platform] if platform else (configured or [None])
+    failed = False
+    for p in platforms:
+        rows = asyncio.run(verify_mr(store, cfg, SdkRunner(), config.home(), project, mr, platform=p,
+                                     item_ids=[item] if item is not None else None))
+        label = f" on {p}" if p and len(configured) > 1 else ""
+        if not rows:
+            typer.echo(f"Nothing to verify for !{mr}{label}: no item waits for approval with a UI change and without "
+                       "evidence for the current build.")
+            continue
+        if all(e.status == "running" for e in rows):
+            typer.echo(f"Another verification is already running (pid {rows[0].pid}); try again when it ends.")
+            break
+        for e in rows:
+            typer.echo(terminal_safe(f"item {e.item_id} [{e.platform}]: {e.status} — {e.summary}"))
+        failed = failed or any(e.status in ("error", "unavailable") for e in rows)
+    if failed:
         raise typer.Exit(1)
 
 

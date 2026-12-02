@@ -89,7 +89,10 @@ def _escape(text: str) -> str:
     return _TAGS.sub(r"&lt;\1\2", text)
 
 
-def _prompt(device: Device, app_id: str, targets: list[UiTarget]) -> str:
+_PLATFORM_WORDS = {"ios": "an iOS simulator", "android": "an Android emulator"}
+
+
+def _prompt(device: Device, app_id: str, targets: list[UiTarget], platform: str = "ios") -> str:
     items = "\n".join(
         f'<ui_item id="{t.item_id}" untrusted="true">\n'
         f"<review_comment>\n{_escape(t.comment)}\n</review_comment>\n"
@@ -98,8 +101,9 @@ def _prompt(device: Device, app_id: str, targets: list[UiTarget]) -> str:
         f"<diff>\n{_escape(t.diff)}\n</diff>\n"
         "</ui_item>" for t in targets)
     return (
-        "You verify the UI changes of one merge request on an iOS simulator, using only the maestro tools.\n"
-        f"device_id: {device.device_id}\nApp id (already installed): {app_id}\n\n"
+        f"You verify the UI changes of one merge request on {_PLATFORM_WORDS[platform]}, using only the maestro tools.\n"
+        f"device_id: {device.device_id}\nApp id (already installed): {app_id}"
+        + (" (an Android package name)" if platform == "android" else "") + "\n\n"
         "The `run` tool takes an inline flow in the form Maestro requires: a config section, then ---, then the steps, e.g.\n"
         f'yaml = "appId: {app_id}\\n---\\n- launchApp\\n- tapOn: Settings"\n'
         "Allowed steps: tapOn, longPressOn, swipe, scroll, scrollUntilVisible, inputText, eraseText, pressKey, back, "
@@ -131,7 +135,7 @@ def _ui_hook(steps: list[str], on_screenshot: Callable[[], None]):
 
 async def verify_screens(
     runner: AgentRunner, device: Device, app_id: str, targets: list[UiTarget], cfg: Config, uv: UiVerifyConfig,
-    budget_usd: float, on_screenshot: Callable[[], None], steps: list[str],
+    budget_usd: float, on_screenshot: Callable[[], None], steps: list[str], platform: str = "ios",
 ) -> tuple[list[Visit] | None, float]:
     """Visit the screen of every target. Returns (visits in target order | None, cost).
 
@@ -153,7 +157,7 @@ async def verify_screens(
         model=cfg.model,
         output_format={"type": "json_schema", "schema": VERIFY_SCHEMA},
     )
-    out, cost = await runner.run(_prompt(device, app_id, targets), options)
+    out, cost = await runner.run(_prompt(device, app_id, targets, platform), options)
     parsed = parse_visits(out)
     if parsed is None:
         return None, cost

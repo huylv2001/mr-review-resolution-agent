@@ -19,14 +19,18 @@ def show_trust(ctx: typer.Context) -> None:
     if ctx.invoked_subcommand is not None:
         return
     store = open_store()
-    typer.echo(f"{'CATEGORY':<16} {'LEVEL':<5} {'STREAK':<6} {'MRS':<4} {'CI GREEN':<9} MISSING FOR NEXT LEVEL")
+    typer.echo(f"{'CATEGORY':<16} {'LEVEL':<5} {'STREAK':<6} {'MRS':<4} {'AUTO':<5} {'CI GREEN':<9} MISSING FOR NEXT LEVEL")
+    any_auto = False
     for category in Category:
         e = trust.eligibility(store, category.value)
         ci = e.stats.get("ci_green_rate")
         typer.echo(f"{category.value:<16} {'L' + str(trust.level(store, category.value)):<5} "
-                   f"{e.stats.get('streak', '-'):<6} {e.stats.get('mrs', '-'):<4} "
+                   f"{e.stats.get('streak', '-'):<6} {e.stats.get('mrs', '-'):<4} {e.stats.get('auto_delivered', '-'):<5} "
                    f"{'-' if ci is None else format(ci, '.0%'):<9} "
                    f"{'eligible: run `mr-agent trust promote ' + category.value + '`' if e.eligible else '; '.join(e.missing)}")
+        any_auto = any_auto or bool(e.stats.get("auto_delivered"))
+    if any_auto:
+        typer.echo("\nAUTO = auto-delivered items: nobody reviewed them, so they are not counted toward promotion.")
 
 
 @trust_app.command("promote")
