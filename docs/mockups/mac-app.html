@@ -74,15 +74,15 @@ code{background:var(--code);padding:1px 6px;border-radius:5px;font:12px ui-monos
 <div class="step"><i>4</i><div>Open at login <label><input type="checkbox" checked> on</label></div></div></div>
 
 <div class="card"><h3>GitLab</h3>
-<div class="kv"><label>GitLab URL</label><input value="https://gitlab.vtvprime.vn"><label>Connection</label><div><span class="dot"></span>Connected as huyle <button onclick="alert('Mockup: runs mr-agent doctor')">Test</button></div></div></div>
+<div class="kv"><label>GitLab URL</label><input value="https://gitlab.example.com"><label>Connection</label><div><span class="dot"></span>Connected as huyle <button onclick="alert('Mockup: runs mr-agent doctor')">Test</button></div></div></div>
 
 <div class="card"><h3>Projects</h3>
 <table><tr><th>Project ID</th><th>Name</th><th>Local repo</th><th>UI verify</th><th></th></tr>
-<tr><td>129</td><td>vtvprime-ios-mobile</td><td>~/Desktop/SeeNowProject/vtvprime-ios-mobile</td><td>iOS ✓ · Android –</td><td><button onclick="edit()">Edit</button></td></tr></table>
+<tr><td>129</td><td>my-ios-app</td><td>~/code/my-ios-app</td><td>iOS ✓ · Android –</td><td><button onclick="edit()">Edit</button></td></tr></table>
 <p><button onclick="edit()">+ Add project</button></p>
 <div id="proj" style="display:none;border-top:1px solid var(--line);padding-top:10px">
-<div class="kv"><label>GitLab project ID</label><input value="129"><label>Display name</label><input value="vtvprime-ios-mobile"><label>Local repo path</label><div style="display:flex;gap:6px"><input value="~/Desktop/SeeNowProject/vtvprime-ios-mobile"><button>Choose…</button></div></div>
-<div class="grid2"><div><b>iOS UI verify</b><div class="kv"><label>Bundle ID</label><input value="vn.vtvprime.app"><label>Build command</label><input value="xcodebuild -scheme App ..."><label>App path</label><input value="build/App.app"><label>Simulator</label><input value="iPhone 15"></div></div>
+<div class="kv"><label>GitLab project ID</label><input value="129"><label>Display name</label><input value="my-ios-app"><label>Local repo path</label><div style="display:flex;gap:6px"><input value="~/code/my-ios-app"><button>Choose…</button></div></div>
+<div class="grid2"><div><b>iOS UI verify</b><div class="kv"><label>Bundle ID</label><input value="com.example.myapp"><label>Build command</label><input value="xcodebuild -scheme App ..."><label>App path</label><input value="build/App.app"><label>Simulator</label><input value="iPhone 15"></div></div>
 <div><b>Android UI verify</b><div class="kv"><label>App ID</label><input placeholder="com.example.app"><label>Build command</label><input placeholder="./gradlew assembleDebug"><label>APK path</label><input placeholder="app/build/outputs/apk/debug/app-debug.apk"><label>System image</label><input placeholder="system-images;android-34;google_apis;arm64-v8a"></div></div></div>
 <button class="p" onclick="alert('Mockup: writes config.toml through the CLI and validates it.');">Save</button> <button onclick="document.getElementById('proj').style.display='none'">Cancel</button></div></div>
 

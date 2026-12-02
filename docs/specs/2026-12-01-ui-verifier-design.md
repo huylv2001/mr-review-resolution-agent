@@ -41,7 +41,7 @@ Anti-goals (a failure even if it "works")
 - `Store` migrates by `ALTER TABLE ... ADD COLUMN` and `CREATE TABLE IF NOT EXISTS`; the audit log is append-only.
 - Existing tool guard (`agent_guard.check_tool`) is built around a worktree and Bash/Edit tools; the verifier
   needs a different, much smaller tool set.
-- Build time: the SeeNow iOS project takes about an hour for a clean build.
+- Build time: a large iOS project takes about an hour for a clean build.
 
 ## Approaches considered
 
@@ -85,7 +85,7 @@ take an hour. The process does not take the run lock, so CLI commands and other 
 enabled = false
 auto = false
 platform = "ios"            # ios | android | web
-app_id = "vn.vtvprime.SeeNow"   # bundle id / package name / (web: start_url)
+app_id = "com.example.MyApp"   # bundle id / package name / (web: start_url)
 device = "iPhone 17 Pro"    # simulator name / AVD name / (web: ignored)
 build_cmd = "..."           # builds the app (see "What is built"); runs sandboxed
 app_path = "..."            # where build_cmd leaves the .app / .apk (web: unused); relative to the build copy
@@ -179,7 +179,7 @@ exception that stops the pass, never a state change on the item.
 
 ## Phasing (revised: the user wants mobile)
 1. Core (config, evidence table, build copy and cache, agent, guard, `show`, `ui-verify` command) and the
-   **iOS** driver on Maestro, proved on the SeeNow project. Includes a short spike first: one scripted Maestro
+   **iOS** driver on Maestro, proved on a real iOS project. Includes a short spike first: one scripted Maestro
    session on a simulator (launch app, inspect, tap, screenshot) to confirm Maestro's iOS driver works with the
    project's simulator and Xcode 27.
 2. **Android** driver (same Maestro backend; adds AVD/emulator handling and APK install).
@@ -211,5 +211,5 @@ Tool and prompt wording, the evidence file naming, how many captures to keep, th
 - Not yet verified: that `maestro mcp`'s `run` works against the project's simulator (only its tool list was
   checked), and the exact YAML shape of its `commands` argument, which the guard must parse.
 - Whether the iOS build under the sandbox can resolve Swift packages/pods offline from the project's caches.
-- The user's existing simulator `SeeNow_iPhone_17_Pro` is in use; the verifier must create its own device and
+- The user's existing simulator `MyApp_iPhone_17_Pro` is in use; the verifier must create its own device and
   never touch that one.

@@ -9,7 +9,7 @@ Machine: Xcode 27.1, Maestro 2.11.0, simulator runtime iOS 27.0, throwaway devic
 
 ## What works
 - `device_id` is the simulator **UDID**. `list_devices` returns *every* simulator on the machine (including the
-  user's own `SeeNow_iPhone_17_Pro`) plus a `chromium` browser: the guard must deny `list_devices`.
+  user's own `MyApp_iPhone_17_Pro`) plus a `chromium` browser: the guard must deny `list_devices`.
 - `inspect_screen` returns compact JSON (`ui_schema` + `elements`, keys abbreviated `b`, `txt`, `rid`, `a11y`, `c`).
 - `take_screenshot` returns an **image block** (`image/jpeg`, ~170–330 KB base64). The model read the title text from it
   ("About"), so image results reach the model through the SDK.

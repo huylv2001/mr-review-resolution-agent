@@ -68,7 +68,7 @@ def test_ios_simulator_satisfies_the_device_protocol():
 
 
 def test_creates_the_device_on_the_newest_runtime_that_supports_the_type():
-    simctl = Simctl(existing=[("SeeNow_iPhone_17_Pro", USER_UDID)])
+    simctl = Simctl(existing=[("MyApp_iPhone_17_Pro", USER_UDID)])
     s = sim(simctl)
     s.prepare(Path("/tmp/App.app"), "vn.x.App")
     create = next(c for c in simctl.calls if c[2] == "create")
@@ -91,7 +91,7 @@ def test_reuses_an_existing_device():
 
 
 def test_never_touches_other_devices():
-    simctl = Simctl(existing=[("SeeNow_iPhone_17_Pro", USER_UDID), ("mr-agent-129", OURS)])
+    simctl = Simctl(existing=[("MyApp_iPhone_17_Pro", USER_UDID), ("mr-agent-129", OURS)])
     s = sim(simctl)
     s.prepare(Path("/tmp/App.app"), "vn.x.App")
     s.screenshot(Path("/tmp/x.png"))

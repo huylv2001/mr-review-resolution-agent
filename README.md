@@ -374,7 +374,7 @@ mid-run and run again (the stale run is reaped); `ui-verify --purge`. For Androi
 A small native app (`macapp/`, SwiftUI, macOS 14+) for people who find the commands clumsy. It lives in the menu bar
 with a count of what waits for you, and has five tabs:
 
-- **Review**: the list, every detail (comment, plan, checks, diff, UI screenshots, draft reply) and the buttons Approve
+- **Review**: the list, every detail (comment, plan, checks, a GitLab-style diff with line numbers, UI screenshots, draft reply) and the buttons Approve
   (several at once), Edit reply & approve, Reject, Skip, Implement, Retry and ui-verify, plus a box that takes the same
   commands as text. macOS notifications announce new items.
 - **Agent**: start, stop, pause and resume `mr-agent run`, tokens today against the limit, recent activity.
@@ -384,6 +384,10 @@ with a count of what waits for you, and has five tabs:
 - **Setup**: GitLab URL and connection test, projects (id, repository, build/test/lint commands, UI verify per
   platform), limits and app options. Changes are shown first and saved through `mr-agent config apply` (validated, with a
   `config.toml.bak-<time>` backup). The GitLab token is typed in Terminal (`mr-agent setup`), never in the app.
+  Under each platform's fields, **Test build command** tries the saved build once on the clone's HEAD (no agent, no tokens)
+  and shows whether the app appeared at the app path; from the terminal: `mr-agent ui-verify --test-build --platform ios`
+  (`--project ID` when several are monitored; `--json` for tools). The build runs sandboxed without network, so a project
+  with Swift packages needs them resolved once into the build cache (`-clonedSourcePackagesDirPath`).
 - **Commands**: a cheat sheet of the CLI command behind every button.
 
 The app never opens the database and never writes the config itself: every read and change runs the `mr-agent` CLI

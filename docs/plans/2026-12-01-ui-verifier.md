@@ -170,7 +170,7 @@ class UiVerifyConfig:
   - `class IosSimulator`: `__init__(self, project_id: int, device_type: str, run: Callable[[list[str]], str] = _run_simctl)`; `device_id` is the simulator UDID after `prepare`. Behaviour: look up a simulator named `mr-agent-<project_id>` with `xcrun simctl list devices -j`; create it from `device_type` and the newest iOS runtime if missing; `erase` then `boot` (`bootstatus -b`); `install` the artifact; `screenshot` runs `xcrun simctl io <udid> screenshot <dest>`; `close` shuts it down (never raises).
   - `FakeDevice` in `tests/conftest.py`: records calls, `device_id = "FAKE-UDID"`, `screenshot` writes a tiny valid PNG, optional `fail_on="prepare"`.
 
-- [ ] **Step 1: Write failing tests** with an injected `run` that records the argv lists and returns canned `simctl list -j` output: `test_creates_the_device_when_missing`; `test_reuses_an_existing_device`; `test_never_touches_other_devices` (an existing `SeeNow_iPhone_17_Pro` is never erased/shut down); `test_prepare_erases_boots_and_installs_in_order`; `test_screenshot_command`; `test_close_shuts_down_and_swallows_errors`; `test_prepare_failure_raises_DeviceError_with_the_command`.
+- [ ] **Step 1: Write failing tests** with an injected `run` that records the argv lists and returns canned `simctl list -j` output: `test_creates_the_device_when_missing`; `test_reuses_an_existing_device`; `test_never_touches_other_devices` (an existing `MyApp_iPhone_17_Pro` is never erased/shut down); `test_prepare_erases_boots_and_installs_in_order`; `test_screenshot_command`; `test_close_shuts_down_and_swallows_errors`; `test_prepare_failure_raises_DeviceError_with_the_command`.
 - [ ] **Step 2: Run** `.venv/bin/pytest tests/test_ui_verify_device.py -q`. Expected: FAIL.
 - [ ] **Step 3: Implement** with `DeviceError(Exception)`; pick the newest runtime from the JSON, not by string guess.
 - [ ] **Step 4: Run** the same command. Expected: PASS.
@@ -294,7 +294,7 @@ class UiVerifyConfig:
 **Files:**
 - Modify: `~/.config/mr-agent/config.toml` (project 129 `ui_verify` block, **user-approved only**)
 
-- [ ] **Step 1:** With the user, write the project 129 block: `platform = "ios"`, `app_id`, `device = "iPhone 17 Pro"`, a `build_cmd` that builds the SeeNow scheme for the simulator into `$MR_AGENT_BUILD_DIR` (the user supplies or confirms it), `app_path` of the produced `.app` relative to the build copy.
+- [ ] **Step 1:** With the user, write the project block: `platform = "ios"`, `app_id`, `device = "iPhone 17 Pro"`, a `build_cmd` that builds the scheme of the app for the simulator into `$MR_AGENT_BUILD_DIR` (the user supplies or confirms it), `app_path` of the produced `.app` relative to the build copy.
 - [ ] **Step 2:** Run `mr-agent ui-verify <MR>` on an MR with a UI item awaiting approval; expect a long first build. Check `mr-agent show <item>` lists PNGs, open them, and judge whether the agent reached the right screen.
 - [ ] **Step 3:** Record what happened (time, cost, reached or not, failures) in the README smoke section; open the follow-ups the run reveals as issues. Do not tune prompts without evidence.
 
