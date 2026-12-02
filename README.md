@@ -74,6 +74,30 @@ python3 -m venv .venv
 .venv/bin/pip install -e '.[dev]'     # installs the `mr-agent` command into .venv/bin
 ```
 
+### Run `mr-agent` from anywhere (no virtualenv to activate)
+
+The command lives in `.venv/bin`, so out of the box you would have to type its full path or activate the virtualenv in
+every terminal. One command puts it on your `PATH`:
+
+```bash
+scripts/install-cli.sh
+```
+
+It creates a symlink named `mr-agent` in a folder that is already on your `PATH` (`/opt/homebrew/bin`, `/usr/local/bin` or
+`~/.local/bin`) pointing at this checkout's `.venv/bin/mr-agent`. Open a new terminal and type `mr-agent --help` in any
+folder. It is safe to run again, never overwrites a real file, and tells you what to add to `PATH` if the folder it had to
+pick is not on it. Remove it with `scripts/install-cli.sh --uninstall`.
+
+Things to know:
+
+- The code still runs from this checkout, so `git pull` updates it. **Do not move or delete the checkout or its `.venv`**
+  (the link would break; re-run the script if you do).
+- The manual equivalent is `ln -s "$PWD/.venv/bin/mr-agent" /opt/homebrew/bin/mr-agent`.
+- The `/mr-review` skill (`scripts/install-skill.sh`) works either way: it uses `mr-agent` from the `PATH` and falls back to
+  the venv path it recorded.
+- Commands that start `mr-agent` by themselves (the auto UI verification) use the same Python as the running agent, so they
+  do not depend on the link.
+
 ## First run: `mr-agent setup`
 
 `mr-agent run` starts `setup` for you when no config exists. `mr-agent setup` asks for:
