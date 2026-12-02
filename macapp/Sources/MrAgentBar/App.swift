@@ -83,19 +83,23 @@ final class AppState {
 
 struct BarLabel: View {
     var state: AppState
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         HStack(spacing: 3) {
             Image(systemName: state.review.paused.isEmpty ? "tray" : "pause.circle")
             if !state.review.items.isEmpty { Text("\(state.review.items.count)") }
         }
-        .task {
-            if CommandLine.arguments.contains("--show-window") {   // used by `scripts/build-mac-app.sh` checks and screenshots
-                NSApp.activate(ignoringOtherApps: true)
-                openWindow(id: "main")
-            }
-        }
+    }
+}
+
+/// Brings the main window to the front, or opens it. (A WindowGroup, so the window also appears at launch and when the
+/// Dock icon is clicked: the menu bar icon can be hidden on a crowded menu bar.)
+@MainActor func showMainWindow(open: () -> Void) {
+    NSApp.activate(ignoringOtherApps: true)
+    if let w = NSApp.windows.first(where: { $0.title == "mr-agent" && !($0 is NSPanel) }) {
+        w.makeKeyAndOrderFront(nil)
+    } else {
+        open()
     }
 }
 
@@ -104,16 +108,16 @@ struct MrAgentBarApp: App {
     @State private var state = AppState()
 
     var body: some Scene {
+        WindowGroup("mr-agent", id: "main") {
+            MainView(state: state)
+                .frame(minWidth: 880, minHeight: 600)
+        }
+
         MenuBarExtra {
             MenuView(state: state)
         } label: {
             BarLabel(state: state)
         }
         .menuBarExtraStyle(.window)
-
-        Window("mr-agent", id: "main") {
-            MainView(state: state)
-                .frame(minWidth: 880, minHeight: 600)
-        }
     }
 }

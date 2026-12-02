@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build macapp/build/MrAgentBar.app (a menu bar app, no Dock icon). Needs Xcode's command line tools (swift).
+# Build macapp/build/MrAgentBar.app (a menu bar app with a Dock icon, so it can never be lost behind a crowded menu bar). Needs Xcode's command line tools (swift).
 set -euo pipefail
 cd "$(dirname "$0")/../macapp"
 command -v swift >/dev/null || { echo "swift not found: install Xcode or the Xcode command line tools." >&2; exit 1; }
@@ -21,7 +21,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
-  <key>LSUIElement</key><true/>
+  <key>LSUIElement</key><false/>
   <key>NSAppleEventsUsageDescription</key><string>mr-agent opens Terminal so you can enter your GitLab token there.</string>
 </dict></plist>
 PLIST

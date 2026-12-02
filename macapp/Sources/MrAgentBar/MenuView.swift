@@ -7,8 +7,7 @@ struct MenuView: View {
     @Environment(\.openWindow) private var openWindow
 
     private func open(_ id: Int? = nil) {
-        NSApp.activate(ignoringOtherApps: true)
-        openWindow(id: "main")
+        showMainWindow { openWindow(id: "main") }
         if let id { state.review.selection = [id]; Task { await state.review.select(id) } }
     }
 
