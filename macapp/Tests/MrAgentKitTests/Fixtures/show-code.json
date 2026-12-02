@@ -1,0 +1,60 @@
+{
+  "id": 1,
+  "project_id": 129,
+  "mr_iid": 552,
+  "discussion_id": "d1",
+  "state": "AWAITING_APPROVAL",
+  "ui_change": true,
+  "comment": {
+    "author": "an.nguyen",
+    "text": "The title is cut off on SE."
+  },
+  "plan": {
+    "kind": "code_change",
+    "category": "small_refactor",
+    "summary": "Wrap the title",
+    "steps": [
+      "Change lineLimit"
+    ],
+    "files": [
+      "HomeBannerCell.swift"
+    ]
+  },
+  "checks": "Checks: build ok, tests ok, 3 lines in 1 files",
+  "reviewer": {
+    "verdict": "resolves",
+    "notes": "Looks right."
+  },
+  "violations": [],
+  "diff": "--- a/x\n+++ b/x\n@@\n-old\n+new",
+  "policy": {
+    "action": "require_approval",
+    "reasons": [
+      "UI change - needs visual check"
+    ]
+  },
+  "draft_reply": "Done: it wraps now.\n\n— 🤖 drafted by mr-agent",
+  "last_reason": "",
+  "evidence": [
+    {
+      "status": "ok",
+      "platform": "ios",
+      "tip": "tttttttttttttttttttttttttttttttttttttttt",
+      "older_build": false,
+      "summary": "The title wraps on SE.",
+      "dir": "/var/folders/c0/b5xl8w5n0p17grwq4t5qhmbm0000gn/T/mr-agent-fixtures-jrtjt0p8/evidence/ev1",
+      "images": [
+        "/var/folders/c0/b5xl8w5n0p17grwq4t5qhmbm0000gn/T/mr-agent-fixtures-jrtjt0p8/evidence/ev1/iphone.png"
+      ]
+    }
+  ],
+  "missing_evidence": [],
+  "commit": null,
+  "actions": [
+    "approve",
+    "reject",
+    "skip",
+    "retry",
+    "ui_verify"
+  ]
+}

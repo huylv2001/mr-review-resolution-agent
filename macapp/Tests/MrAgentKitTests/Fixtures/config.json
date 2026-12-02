@@ -1,0 +1,33 @@
+{
+  "gitlab_url": "https://gitlab.example.com",
+  "poll_seconds": 300,
+  "only_own_mrs": true,
+  "skip_notices": false,
+  "auto_rebase": false,
+  "limits": {
+    "push_per_hour": 10,
+    "reply_per_day": 30,
+    "tokens_per_day": 5000000,
+    "tokens_per_call": 600000
+  },
+  "projects": {
+    "129": {
+      "local_path": "/var/folders/c0/b5xl8w5n0p17grwq4t5qhmbm0000gn/T/mr-agent-fixtures-jrtjt0p8/repo129",
+      "build_cmd": "",
+      "test_cmd": "",
+      "lint_cmd": "lint it",
+      "ci_required": true,
+      "ui_verify": {
+        "enabled": true,
+        "auto": false,
+        "ios": {
+          "app_id": "vn.app",
+          "device": "iPhone 17",
+          "build_cmd": "xb",
+          "app_path": "x.app"
+        },
+        "android": null
+      }
+    }
+  }
+}

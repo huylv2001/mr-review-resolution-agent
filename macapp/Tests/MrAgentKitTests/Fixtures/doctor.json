@@ -1,0 +1,29 @@
+{
+  "checks": [
+    {
+      "name": "config",
+      "ok": true,
+      "detail": "/var/folders/c0/b5xl8w5n0p17grwq4t5qhmbm0000gn/T/mr-agent-fixtures-jrtjt0p8/config.toml"
+    },
+    {
+      "name": "token",
+      "ok": false,
+      "detail": "missing; run `mr-agent setup`"
+    },
+    {
+      "name": "gitlab",
+      "ok": false,
+      "detail": "not checked (no token)"
+    },
+    {
+      "name": "project 129",
+      "ok": true,
+      "detail": "/var/folders/c0/b5xl8w5n0p17grwq4t5qhmbm0000gn/T/mr-agent-fixtures-jrtjt0p8/repo129"
+    },
+    {
+      "name": "sandbox",
+      "ok": true,
+      "detail": "available"
+    }
+  ]
+}

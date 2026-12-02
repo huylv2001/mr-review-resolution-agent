@@ -1,0 +1,39 @@
+{
+  "id": 2,
+  "project_id": 129,
+  "mr_iid": 553,
+  "discussion_id": "d2",
+  "state": "AWAITING_APPROVAL",
+  "ui_change": false,
+  "comment": {
+    "author": "an.nguyen",
+    "text": "The title is cut off on SE."
+  },
+  "plan": {
+    "kind": "question",
+    "category": "answer_question",
+    "summary": "Wrap the title",
+    "steps": [
+      "Change lineLimit"
+    ],
+    "files": [
+      "HomeBannerCell.swift"
+    ]
+  },
+  "checks": null,
+  "reviewer": null,
+  "violations": [],
+  "diff": null,
+  "policy": null,
+  "draft_reply": "Done: it wraps now.\n\n— 🤖 drafted by mr-agent",
+  "last_reason": "",
+  "evidence": [],
+  "missing_evidence": [],
+  "commit": null,
+  "actions": [
+    "approve",
+    "reject",
+    "skip",
+    "retry"
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "paused": "",
+  "items": [
+    {
+      "id": 1,
+      "project_id": 129,
+      "mr_iid": 552,
+      "state": "AWAITING_APPROVAL",
+      "category": "small_refactor",
+      "ui_change": true,
+      "reason": ""
+    },
+    {
+      "id": 2,
+      "project_id": 129,
+      "mr_iid": 553,
+      "state": "AWAITING_APPROVAL",
+      "category": "answer_question",
+      "ui_change": false,
+      "reason": ""
+    },
+    {
+      "id": 3,
+      "project_id": 129,
+      "mr_iid": 547,
+      "state": "ESCALATED",
+      "category": "other",
+      "ui_change": false,
+      "reason": ""
+    }
+  ]
+}
