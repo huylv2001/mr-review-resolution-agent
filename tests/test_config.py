@@ -9,7 +9,8 @@ def test_save_load_roundtrip_has_no_token(home):
                  trusted_reviewers=["bob"])
     config.save(cfg)
     text = (config.home() / "config.toml").read_text()
-    assert "token" not in text.lower()
+    keys = {line.split("=")[0].strip() for line in text.splitlines() if "=" in line}
+    assert not keys & {"token", "private_token", "gitlab_token", "access_token"}  # `tokens_per_day` is a budget, not a secret
     assert config.load() == cfg
     assert list(config.load().projects) == [7]
 
@@ -23,18 +24,19 @@ def test_default_home(monkeypatch, tmp_path):
 def test_unknown_keys_warn_and_are_ignored(home, capsys):
     (config.home() / "config.toml").write_text(
         'gitlab_url = "https://gl.example.com"\nbogus = 1\n'
-        '[limits]\nusd_per_call = 2.0\nweird = true\n'
+        '[limits]\ntokens_per_call = 2000\nweird = true\n'
         '[policy]\nmax_lines = 50\nnope = 1\n'
         '[projects.3]\nlocal_path = "/x"\nextra = "y"\n')
     cfg = config.load()
-    assert cfg.limits.usd_per_call == 2.0 and cfg.policy.max_lines == 50 and cfg.projects[3].local_path == "/x"
+    assert cfg.limits.tokens_per_call == 2000 and cfg.policy.max_lines == 50 and cfg.projects[3].local_path == "/x"
     err = capsys.readouterr().err
     for key in ("bogus", "limits.weird", "policy.nope", "projects.3.extra"):
         assert key in err
 
 
-def test_usd_per_call_default():
-    assert Config(gitlab_url="x").limits.usd_per_call == 5.0
+def test_token_limits_have_defaults():
+    lim = Config(gitlab_url="x").limits
+    assert (lim.tokens_per_day, lim.tokens_per_call, lim.count_cache_reads) == (5_000_000, 600_000, False)
 
 
 def test_local_path_tilde_is_expanded(home):
@@ -58,12 +60,12 @@ def _enabled(**kw) -> UiVerifyConfig:
 def test_ui_verify_defaults_are_off():
     uv = UiVerifyConfig()
     assert (uv.enabled, uv.auto, uv.platform, uv.baseline) == (False, False, "ios", "after_only")
-    assert (uv.build_timeout_s, uv.timeout_s, uv.max_usd, uv.max_steps) == (3600, 900, 1.0, 40)
+    assert (uv.build_timeout_s, uv.timeout_s, uv.max_tokens, uv.max_steps) == (3600, 900, 1_000_000, 40)
     assert ProjectConfig(local_path="/x").ui_verify is None
 
 
 def test_ui_verify_round_trips_through_toml(home):
-    uv = _enabled(auto=True, timeout_s=300, max_usd=2.5)
+    uv = _enabled(auto=True, timeout_s=300, max_tokens=250_000)
     cfg = Config(gitlab_url="https://gl.example.com", projects={1: ProjectConfig(local_path="/x", ui_verify=uv)})
     config.save(cfg)
     assert "[projects.1.ui_verify]" in (config.home() / "config.toml").read_text()
@@ -271,3 +273,50 @@ def test_disabled_blocks_are_not_validated():
 def test_a_malformed_android_image_id_is_rejected(image):
     with pytest.raises(ValueError, match="image"):
         _tables(android={**ANDROID, "image": image}).validate()
+
+
+# --- token budgets ---
+
+def _load(home_, body):
+    (config.home() / "config.toml").write_text('gitlab_url = "https://gl.example.com"\n' + body)
+    return config.load()
+
+
+def test_limits_round_trip_through_toml(home):
+    cfg = Config(gitlab_url="https://gl.example.com",
+                 limits=config.Limits(tokens_per_day=1_000_000, tokens_per_call=50_000, count_cache_reads=True))
+    config.save(cfg)
+    assert config.load().limits == cfg.limits
+
+
+@pytest.mark.parametrize("old,new", [("usd_per_day", "limits.tokens_per_day"), ("usd_per_call", "limits.tokens_per_call")])
+def test_a_legacy_usd_limit_is_ignored_with_a_warning_that_names_the_replacement(home, capsys, old, new):
+    cfg = _load(home, f"[limits]\n{old} = 60\n")
+    err = capsys.readouterr().err
+    assert f"limits.{old}" in err and new in err
+    assert cfg.limits.tokens_per_day == 5_000_000 and cfg.limits.tokens_per_call == 600_000
+
+
+def test_ui_verify_max_usd_is_renamed(home, capsys):
+    cfg = _load(home, '[projects.1]\nlocal_path = "/x"\n[projects.1.ui_verify]\nmax_usd = 2.0\n')
+    err = capsys.readouterr().err
+    assert "projects.1.ui_verify.max_usd" in err and "ui_verify.max_tokens" in err
+    assert cfg.projects[1].ui_verify.max_tokens == 1_000_000
+
+
+def test_ui_verify_max_tokens_round_trips(home):
+    uv = _enabled(max_tokens=123_456)
+    config.save(Config(gitlab_url="https://gl.example.com", projects={1: ProjectConfig(local_path="/x", ui_verify=uv)}))
+    assert config.load().projects[1].ui_verify.max_tokens == 123_456
+
+
+@pytest.mark.parametrize("key", ["tokens_per_day", "tokens_per_call"])
+@pytest.mark.parametrize("value", [0, -5])
+def test_a_non_positive_token_limit_is_rejected(home, key, value):
+    with pytest.raises(ValueError, match=key):
+        _load(home, f"[limits]\n{key} = {value}\n")
+
+
+def test_a_non_positive_ui_verify_max_tokens_is_rejected():
+    with pytest.raises(ValueError, match="max_tokens"):
+        _enabled(max_tokens=0).validate()
