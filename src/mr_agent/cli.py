@@ -73,7 +73,7 @@ def run(once: bool = typer.Option(False, "--once", help="Do a single pass and ex
         if not token:
             fail("No GitLab token found in the Keychain. Run `mr-agent setup`.")
         gl = RestGitLab(cfg.gitlab_url, token)
-    ctx = Context(gl, open_store(), cfg, SdkRunner(), now=time.time, notify=_notify,
+    ctx = Context(gl, open_store(), cfg, SdkRunner(count_cache_reads=cfg.limits.count_cache_reads), now=time.time, notify=_notify,
                   token_provider=lambda: token)
     try:
         asyncio.run(run_loop(ctx, once, lock=lambda: run_lock(config.home(), LOCK_TIMEOUT_S)))
@@ -467,7 +467,8 @@ def ui_verify(
     platforms: list[str | None] = [platform] if platform else (configured or [None])
     failed = False
     for p in platforms:
-        rows = asyncio.run(verify_mr(store, cfg, SdkRunner(), config.home(), project, mr, platform=p,
+        rows = asyncio.run(verify_mr(store, cfg, SdkRunner(count_cache_reads=cfg.limits.count_cache_reads),
+                                     config.home(), project, mr, platform=p,
                                      item_ids=[item] if item is not None else None))
         label = f" on {p}" if p and len(configured) > 1 else ""
         if not rows:
@@ -491,36 +492,39 @@ app.command("verify-ui", hidden=True)(ui_verify)
 
 @app.command()
 def cost(days: float = typer.Option(1.0, "--days", help="Look back this many days (default 1).")) -> None:
-    """Show where the agent's money went: by role, by model, by item, and what failed calls were charged."""
+    """Show where the agent's tokens went: by role, by model, by item, and the failed or capped calls."""
     store = open_store()
     calls = store.calls_since(time.time() - days * 86400)
     if not calls:
         typer.echo(f"No agent calls recorded in the last {days:g} day(s).")
         return
-    total = sum(c["usd"] for c in calls)
-    typer.echo(f"Last {days:g} day(s): {len(calls)} agent calls, ${total:.2f}")
+    tokens = sum(c["tokens"] for c in calls)
+    usd = sum(c["usd"] for c in calls)
+    typer.echo(f"Last {days:g} day(s): {len(calls)} agent calls, {tokens:,} tokens (≈ ${usd:.2f} estimate)")
 
     def table(title: str, key) -> None:
-        groups: dict[str, list[float]] = {}
+        groups: dict[str, list[dict]] = {}
         for c in calls:
-            groups.setdefault(key(c), []).append(c["usd"])
+            groups.setdefault(key(c), []).append(c)
         typer.echo(f"\n{title}:")
-        for name, usd in sorted(groups.items(), key=lambda kv: -sum(kv[1])):
-            typer.echo(f"  {name:<14} {len(usd):>3} calls  ${sum(usd):>7.2f}  (avg ${sum(usd) / len(usd):.2f})")
+        for name, cs in sorted(groups.items(), key=lambda kv: -sum(c["tokens"] for c in kv[1])):
+            t = sum(c["tokens"] for c in cs)
+            typer.echo(f"  {name:<14} {len(cs):>3} calls  {t:>11,} tokens  (avg {t // len(cs):,})  ≈ ${sum(c['usd'] for c in cs):.2f}")
 
     table("By role", lambda c: c["role"])
     table("By model", lambda c: c["model"] or "-")
     failed = [c for c in calls if not c["ok"]]
     if failed:
-        typer.echo(f"\nFailed calls (charged their whole budget): {len(failed)}, ${sum(c['usd'] for c in failed):.2f}")
+        typer.echo(f"\nFailed or capped calls (charged what they streamed): {len(failed)}, "
+                   f"{sum(c['tokens'] for c in failed):,} tokens")
     items: dict[int, list] = {}
     for c in calls:
         if c["item_id"] is not None:
             items.setdefault(c["item_id"], []).append(c)
     if items:
         typer.echo("\nMost expensive items:")
-        for item_id, cs in sorted(items.items(), key=lambda kv: -sum(c["usd"] for c in kv[1]))[:5]:
-            typer.echo(f"  item {item_id}  !{cs[0]['mr_iid']}  ${sum(c['usd'] for c in cs):.2f}  ({len(cs)} calls)")
+        for item_id, cs in sorted(items.items(), key=lambda kv: -sum(c["tokens"] for c in kv[1]))[:5]:
+            typer.echo(f"  item {item_id}  !{cs[0]['mr_iid']}  {sum(c['tokens'] for c in cs):,} tokens  ({len(cs)} calls)")
     cfg = config.load()
     if cfg is not None:
-        typer.echo(f"\nToday against the daily limit: ${store.cost_today():.2f} of ${cfg.limits.usd_per_day:.2f}")
+        typer.echo(f"\nToday against the daily limit: {store.tokens_today():,} of {cfg.limits.tokens_per_day:,} tokens")
