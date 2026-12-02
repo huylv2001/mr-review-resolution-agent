@@ -1,67 +1,83 @@
-# mr-agent for the Mac menu bar (F1: review and decide)
+# mr-agent for the Mac menu bar (F1: review, control, setup)
 
-Date: 2026-12-03. Status: draft for approval.
+Date: 2026-12-03. Status: approved scope ("keep everything in F1"), mockup `docs/mockups/mac-app.html`.
 
 ## Why
-Deciding on the agent's work means typing `queue`, `show 12`, `approve 12`, `reject 12 --note ...`, remembering IDs and
-reading a long diff in a terminal. The user is an iOS developer who lives in a terminal anyway but finds this clumsy and
-only learns about new work by polling. A small native app should make "what waits for me, what is it, yes or no" a
-click, and tell the user when something new waits.
+Using the agent means typing `queue`, `show 12`, `approve 12`, `reject 12 --note ...`, `run`, `pause`, editing
+`config.toml` by hand, and remembering IDs. The user lives in a terminal but finds this clumsy and learns about new
+work only by polling. A small native app makes "what waits for me, what is it, yes or no" a click, runs the agent,
+and edits the settings, and it tells the user when something new waits.
 
-## Goals (F1)
-- A menu bar icon with the number of items waiting for approval or escalated (a dot when the agent is paused).
-- A list of those items; selecting one opens a detail window: reviewer comment, plan, checks, reviewer notes,
-  violations, policy reasons, diff, draft reply, UI evidence screenshots.
-- Buttons: **Approve**, **Reject** (optional note), **Skip** (optional note). Several items can be approved at once.
-- A macOS notification when a new item starts waiting.
-- Refreshes itself every 30 seconds and on demand.
+## Goals
+- Menu bar icon with the count of items waiting (approval or escalated), a dot when paused; popover list.
+- **Review tab:** list, detail (comment, plan, checks, reviewer notes, violations, policy, diff, draft reply, UI
+  evidence images) and the actions Approve (several at once), Approve with an edited reply, Reject (note), Skip (note),
+  Implement (escalated suggestions), Retry (guidance), ui-verify (platform). A command box that accepts the same
+  commands as text. macOS notifications for new items.
+- **Agent tab:** status (running, paused and why, pid), Start, Stop, Pause, Resume, tokens today against the limit,
+  recent activity.
+- **Setup tab:** GitLab URL and a connection test, projects (add and edit: id, local path, build/test/lint commands,
+  CI required, UI verify per platform), limits, poll interval, only-own-MRs, notices; app options (CLI path, refresh
+  interval, notification kinds); checklist of first-time steps.
+- **Commands tab:** a cheat sheet of the CLI commands and the app control that does the same.
+- Everything in English (macOS UI).
 
-## Non-goals (F1)
-Editing the reply (`approve --edit-reply`), `ui-verify`, `retry`, `implement`, `reply`, `pause/resume`, token usage,
-starting or stopping `mr-agent run`, a web UI, Windows/Linux, App Store distribution. They come later (F2).
+## Non-goals
+Deleting a project, editing policy globs or per-role models, the GitLab token (the user runs `mr-agent setup` in
+Terminal), Windows/Linux, App Store, a web UI, real devices.
 
 ## Anti-goals
-- The app must never become a second brain: it holds no state of its own and never opens the SQLite database.
-  Every read and every decision goes through the `mr-agent` CLI, so the agent stays the only writer and every guard,
-  policy and audit entry keeps working exactly as from the terminal.
-- It must never render untrusted text as anything but plain text (no Markdown, HTML, link following).
-- It must never approve, reject or skip without a click on that exact button for that exact item.
+- The app is never a second brain: no state of its own, never opens SQLite or writes `config.toml` itself. Every read
+  and every change goes through the `mr-agent` CLI, so the agent stays the only writer and every guard, policy,
+  lock and audit entry works exactly as from the terminal.
+- It never renders untrusted text as anything but plain text, and never loads an image from outside the evidence folder.
+- It never decides for the user: a decision runs only for the one item whose button was clicked.
+- It never handles secrets: no GitLab token or API key passes through the app.
 
 ## Approaches
-1. **Native SwiftUI menu bar app over the CLI with a JSON contract (chosen).** `MenuBarExtra` plus a detail window;
-   `mr-agent queue --json` and `mr-agent show ID --json` are the read contract; decisions run the existing commands.
-2. Python `rumps` app: quicker, but diffs and images look poor.
-3. Local web dashboard: nicest for screenshots, but adds a server, a port and its security surface.
+1. **Native SwiftUI menu bar app over a JSON CLI contract (chosen).** 2. Python `rumps`: quicker, poor diff/image UI.
+3. Local web dashboard: a server, a port and a security surface for one user.
 
-## Design
-**Contract (Python side, new).**
-- `mr-agent queue --json` → `{"paused": "<reason or empty>", "items": [{id, project_id, mr_iid, state, category, ui_change, reason}]}`.
-- `mr-agent show ID --json` → `{id, project_id, mr_iid, discussion_id, state, ui_change, comment: {author, text} | null,
-  plan: {kind, category, summary, steps[], files[]} | null, checks: "<the Checks line>" | null, reviewer: {verdict, notes} | null,
-  violations[], diff, policy: {action, reasons[]} | null, draft_reply, last_reason, evidence: [{status, platform, tip, older_build,
-  summary, images[] (absolute paths), dir}], missing_evidence: [platform], commit: {sha, base} | null}`.
-- Every string passes through the same `terminal_safe` and `redact` as the text output. Unknown fields are ignored by the app;
-  the app ignores a missing optional field. Adding fields is compatible; renaming one is not.
-- Decisions: `mr-agent approve ID...`, `mr-agent reject ID --note TEXT`, `mr-agent skip ID --note TEXT`; the app reads the exit code
-  and stdout/stderr and shows the message verbatim.
+## CLI contract (Python, new; the app's only interface)
+All JSON goes to stdout; every string passes `terminal_safe` then `redact`. Errors: exit 1, message on stderr.
+- `queue --json` → `{"paused": str, "items": [{id, project_id, mr_iid, state, category|null, ui_change, reason}]}`.
+- `show ID --json` → `{id, project_id, mr_iid, discussion_id, state, ui_change, comment: {author, text}|null,
+  plan: {kind, category, summary, steps[], files[]}|null, checks: str|null, reviewer: {verdict, notes}|null,
+  violations[], diff: str|null, policy: {action, reasons[]}|null, draft_reply: str|null, last_reason,
+  evidence: [{status, platform, tip, older_build, summary, images[], dir}], missing_evidence: [platform],
+  commit: {sha, base}|null, actions: [str]}` where `actions` lists what the item's state allows (approve, reject,
+  skip, implement, retry, ui_verify) so the app never guesses state rules.
+- `status --json` → `{running: bool, pid: int|null, paused: str, tokens_today, tokens_per_day, recent: [{ts, item, mr_iid, reason}]}`.
+- `start` (detached `run`, log in `<home>/agent.log`, refuses if running), `stop` (SIGINT to the recorded pid, only if
+  it is a mr-agent process), `run` records `<home>/agent.pid` and removes it on exit.
+- `approve ID --reply-file FILE` (the edited reply, same checks as `--edit-reply`, replaces $EDITOR for the app).
+- `config show --json` → the editable subset (below); `config apply` reads the same shape from stdin, merges it onto
+  the current config (unknown and non-editable settings are kept), validates, backs up to `config.toml.bak-<ts>`, saves.
+  Editable: `gitlab_url, poll_seconds, only_own_mrs, skip_notices, auto_rebase, limits{push_per_hour, reply_per_day,
+  tokens_per_day, tokens_per_call}`, `projects{ID: {local_path, build_cmd, test_cmd, lint_cmd, ci_required,
+  ui_verify{enabled, auto, ios{app_id, device, build_cmd, app_path}, android{app_id, device, build_cmd, app_path, image}}}}`.
+- `doctor --json` → `{checks: [{name, ok, detail}]}`: config loads, GitLab token present, GitLab reachable (as which
+  user), every project path is a git repo, sandbox support.
+- Existing commands the app also runs: `reject ID --note`, `skip ID --note`, `implement ID`, `retry ID --guidance`,
+  `pause`, `resume`, `ui-verify MR --platform P --item ID`.
+Adding JSON fields is compatible; renaming or removing one is not; tests pin the shape.
 
-**App (Swift, new, in `macapp/`).** A Swift package (macOS 14+) with a library target `MrAgentKit` (models, CLI client,
-view model; unit-tested with `swift test`) and an executable target `MrAgentBar` (SwiftUI). `scripts/build-mac-app.sh`
-wraps the executable in `MrAgentBar.app` (Info.plist with `LSUIElement`, a bundle id for notifications) so it runs as a
-menu bar app without a Dock icon; the package also opens in Xcode.
-- **Finding the CLI:** a saved path in settings, else the first existing of `/opt/homebrew/bin/mr-agent`, `/usr/local/bin/mr-agent`,
-  `~/.local/bin/mr-agent` (what `scripts/install-cli.sh` creates); if none, the window says so and shows that command.
-- **Running it:** `Process` with a clean fixed environment (`HOME`, `PATH`), argument arrays only (never a shell string), a 60 s timeout.
-  Decisions are serialised: one at a time, buttons disabled while one runs.
-- **Refresh:** `queue --json` every 30 s and when the window opens; a changed set of ids that contains an id never seen before
-  posts a notification ("!552 needs you: item 29"). The first load after launch notifies nothing.
-- **Evidence images:** shown only if the file is under `~/.config/mr-agent/evidence/`.
-- **Errors:** a CLI failure never crashes the app: it shows the command's message in a banner and keeps the last good list.
+## App (Swift, `macapp/`)
+Swift package (macOS 14+): library `MrAgentKit` (models, `CLIClient`, `ReviewModel`/`AgentModel`/`SetupModel`;
+unit-tested with `swift test` against scripted runners and fixtures captured from the real CLI) and executable
+`MrAgentBar` (SwiftUI `MenuBarExtra` + window). `scripts/build-mac-app.sh` wraps it into `MrAgentBar.app`
+(`LSUIElement`, ad-hoc signed). Finding the CLI: saved path, else `/opt/homebrew/bin/mr-agent`, `/usr/local/bin/mr-agent`,
+`~/.local/bin/mr-agent`. Running it: `Process`, argument arrays only, fixed environment (`HOME`, `PATH`, `MR_AGENT_HOME`
+when set), 60 s timeout (the evidence run, `ui-verify`, has none and streams to the log pane). Decisions are serialised.
+Refresh every 30 s; a never-seen id after the first load notifies once. A CLI failure shows a banner and keeps the last
+good state.
 
 ## Decisions I made (not the user's)
-Menu bar plus window rather than one big window; SwiftPM plus a bundling script rather than a hand-written Xcode project
-(no generator dependency, reviewable text); 30 s polling rather than file watching; no reply editing in F1.
+SwiftPM + a bundling script instead of a hand-written Xcode project; polling instead of file watching; the
+`actions` list in `show --json`; `start/stop` as CLI commands (not app-side process juggling); `config apply` as a
+whole-document merge with no project deletion; "Change token" opens Terminal with `mr-agent setup`.
 
 ## Residual risks
-The app runs unsandboxed (it must run `mr-agent` and read `~/.config/mr-agent`), like the CLI. A malicious reviewer comment is
-displayed as plain text only. The JSON contract is a new public surface of the CLI; its tests pin it.
+Unsandboxed, like the CLI. `config apply` can change `build_cmd`/`lint_cmd`, which the agent later runs: that is the
+user's own trust boundary (same as editing the file) and is shown in a diff-style confirmation before saving.
+`stop` sends SIGINT mid-pass: the run loop already handles it. The JSON contract is a new public surface.
