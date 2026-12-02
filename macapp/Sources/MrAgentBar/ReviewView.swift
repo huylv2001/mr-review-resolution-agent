@@ -94,38 +94,77 @@ struct DetailView: View {
     enum Sheet: Identifiable { case reject, skip, retry, editReply; var id: Int { hashValue } }
     @State private var text = ""
 
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("!\(detail.mrIid) · item \(detail.id)").font(.title2).bold()
+            HStack(spacing: 6) {
+                Chip(text: detail.state.replacingOccurrences(of: "_", with: " ").lowercased(), color: .gray)
+                if let c = detail.plan?.category { Chip(text: c.replacingOccurrences(of: "_", with: " "), color: .gray) }
+                if detail.uiChange { Chip(text: "UI change · needs a visual check", color: .blue) }
+                if let author = detail.comment?.author { Text(verbatim: author).font(.caption).foregroundStyle(.secondary) }
+            }
+        }
+    }
+
+    /// One line that answers "is it safe?": checks, the AI reviewer's verdict, violations, policy.
+    private var verdictStrip: some View {
+        HStack(spacing: 6) {
+            if let c = detail.checks {
+                let t = c.replacingOccurrences(of: "Checks: ", with: "")
+                Chip(text: t, color: t.lowercased().contains("fail") ? .red : (t.contains("build ok") ? .green : .orange))
+            }
+            if let r = detail.reviewer { Chip(text: "AI review: \(r.verdict)", color: r.verdict == "resolves" ? .green : .orange) }
+            if !detail.violations.isEmpty { Chip(text: "\(detail.violations.count) violation(s)", color: .red) }
+            if let p = detail.policy { Chip(text: "policy: \(p.action)", color: p.action.lowercased().contains("auto") ? .green : .orange).help(p.reasons.joined(separator: "; ")) }
+        }
+    }
+
+    private func commentCard(_ c: ItemDetail.Comment) -> some View {
+        let parts = ReviewText.split(c.text)
+        return Card(title: "What the reviewer asked") {
+            if let tag = parts.tag { Chip(text: tag, color: .orange) }
+            Text(ReviewText.inline(parts.body)).lineSpacing(3).textSelection(.enabled)
+            if !detail.violations.isEmpty {
+                ForEach(detail.violations, id: \.self) { Text(verbatim: "⚠ \($0)").foregroundStyle(.red).font(.callout) }
+            }
+        }
+    }
+
+    private func planCard(_ p: ItemDetail.Plan) -> some View {
+        Card(title: "What the agent did") {
+            Text(ReviewText.inline(p.summary)).font(.body.weight(.semibold)).lineSpacing(3).textSelection(.enabled)
+            ForEach(Array(p.steps.enumerated()), id: \.offset) { i, step in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("\(i + 1)").font(.caption.monospacedDigit()).frame(width: 18, height: 18)
+                        .background(Color.gray.opacity(0.25), in: .circle)
+                    Text(ReviewText.inline(step)).foregroundStyle(.secondary).lineSpacing(2).textSelection(.enabled)
+                }
+            }
+            ForEach(p.files, id: \.self) { f in
+                HStack(spacing: 6) {
+                    Image(systemName: "doc.text").foregroundStyle(.secondary)
+                    Text(verbatim: URL(fileURLWithPath: f).lastPathComponent).font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    Text(verbatim: URL(fileURLWithPath: f).deletingLastPathComponent().path).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
+                }.textSelection(.enabled)
+            }
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    VStack(alignment: .leading) {
-                        Text("!\(detail.mrIid) · item \(detail.id)").font(.title2).bold()
-                        Text("\(detail.comment?.author ?? "unknown") · \(detail.plan?.category ?? "-") · \(detail.state)").foregroundStyle(.secondary)
-                        if detail.uiChange { Text("⚠ UI change — needs a visual check").foregroundStyle(.blue) }
-                    }
-                    if let c = detail.comment {
-                        SectionBox(title: "Reviewer comment (untrusted, shown as plain text)") {
-                            Text(verbatim: c.text).padding(.leading, 10).overlay(alignment: .leading) { Rectangle().fill(.quaternary).frame(width: 3) }
-                        }
-                    }
-                    if let p = detail.plan {
-                        SectionBox(title: "Plan (\(p.kind))") {
-                            Text(verbatim: p.summary)
-                            ForEach(p.steps, id: \.self) { Text(verbatim: "• \($0)").foregroundStyle(.secondary) }
-                            if !p.files.isEmpty { Text(verbatim: "Files: " + p.files.joined(separator: ", ")).font(.caption).foregroundStyle(.secondary) }
-                        }
-                    }
-                    if let c = detail.checks { SectionBox(title: "Checks") { Text(verbatim: c) } }
-                    if let r = detail.reviewer { SectionBox(title: "Reviewer (\(r.verdict))") { Text(verbatim: r.notes) } }
-                    if !detail.violations.isEmpty {
-                        SectionBox(title: "Violations") { ForEach(detail.violations, id: \.self) { Text(verbatim: "• \($0)").foregroundStyle(.red) } }
-                    }
-                    if let p = detail.policy { SectionBox(title: "Policy") { Text(verbatim: "\(p.action): \(p.reasons.joined(separator: "; "))") } }
+                    header
+                    verdictStrip
+                    if let c = detail.comment { commentCard(c) }
+                    if let p = detail.plan { planCard(p) }
                     if let diff = detail.diff, !diff.isEmpty {
-                        SectionBox(title: "Diff") {
-                            ScrollView([.horizontal, .vertical]) { DiffView(text: diff) }
-                                .frame(maxHeight: 460)
-                        }
+                        Card(title: "Change") { DiffView(text: diff) }
+                    }
+                    if let r = detail.reviewer, !r.notes.isEmpty {
+                        DisclosureGroup("Why the AI reviewer said “\(r.verdict)”") {
+                            Text(ReviewText.inline(r.notes)).foregroundStyle(.secondary).padding(.top, 4).frame(maxWidth: .infinity, alignment: .leading)
+                        }.padding(.horizontal, 2)
                     }
                     if !detail.evidence.isEmpty || !detail.missingEvidence.isEmpty {
                         SectionBox(title: "UI evidence") {
@@ -195,5 +234,28 @@ struct DetailView: View {
             }
             .padding(18)
         }
+    }
+}
+
+
+struct Chip: View {
+    let text: String
+    let color: Color
+    var body: some View {
+        Text(verbatim: text).font(.caption.weight(.medium)).padding(.horizontal, 8).padding(.vertical, 3)
+            .background(color.opacity(0.18), in: .capsule).foregroundStyle(color == .gray ? Color.secondary : color)
+    }
+}
+
+struct Card<Content: View>: View {
+    let title: String
+    @ViewBuilder var content: Content
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title.uppercased()).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            content
+        }
+        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.gray.opacity(0.12), in: .rect(cornerRadius: 10))
     }
 }
