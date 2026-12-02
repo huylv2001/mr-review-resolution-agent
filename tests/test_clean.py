@@ -169,3 +169,62 @@ def test_clean_yes_deletes_the_named_ids_and_refuses_unsafe_ones(env):
     r = invoke("clean", "--yes", "129-597", "129-601")
     assert r.exit_code == 1 and not a.exists() and b.exists() and "uncommitted" in r.stderr
     assert invoke("clean", "--yes").exit_code == 1      # --yes never means "everything"
+
+
+# --- announcing ---
+
+def finished(orch, iid):
+    wt = orch.home / "worktrees" / f"1-{iid}"
+    wt.parent.mkdir(exist_ok=True)
+    git(orch.clone, "worktree", "add", "--track", "-B", f"mr-agent/1-{iid}", str(wt), "origin/feature/x")
+    items(orch.store, iid, State.DONE, project=1)
+    return wt
+
+
+def cleanup_notes(orch):
+    return [n for n in orch.notes if "can be deleted" in n]
+
+
+def test_announces_once_per_change(orch):
+    from mr_agent.scheduler import announce_cleanup
+    finished(orch, 597)
+    announce_cleanup(orch.ctx); announce_cleanup(orch.ctx)
+    assert len(cleanup_notes(orch)) == 1 and "1 finished" in cleanup_notes(orch)[0] and "mr-agent clean" in cleanup_notes(orch)[0]
+    finished(orch, 601)
+    announce_cleanup(orch.ctx)
+    assert len(cleanup_notes(orch)) == 2 and "2 finished" in cleanup_notes(orch)[1]
+
+
+def test_a_shrinking_set_is_silent_and_an_empty_set_resets(orch):
+    from mr_agent.scheduler import announce_cleanup
+    finished(orch, 597); finished(orch, 601)
+    announce_cleanup(orch.ctx)
+    clean.delete(orch.store, orch.cfg, orch.home, "1-597")
+    announce_cleanup(orch.ctx)
+    assert len(cleanup_notes(orch)) == 1            # one fewer is not news
+    clean.delete(orch.store, orch.cfg, orch.home, "1-601")
+    announce_cleanup(orch.ctx)                       # empty: resets
+    finished(orch, 597)
+    announce_cleanup(orch.ctx)
+    assert len(cleanup_notes(orch)) == 2            # the same id is news again
+
+
+def test_unsafe_candidates_are_not_announced(orch):
+    from mr_agent.scheduler import announce_cleanup
+    wt = finished(orch, 597)
+    (wt / "w.txt").write_text("x")
+    announce_cleanup(orch.ctx)
+    assert cleanup_notes(orch) == []
+
+
+def test_a_failure_while_announcing_never_stops_the_pass(orch, monkeypatch):
+    from mr_agent.scheduler import announce_cleanup
+    monkeypatch.setattr(clean, "candidates", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    announce_cleanup(orch.ctx)
+    assert any(e["kind"] == "error" for e in orch.store.audit_log())
+
+
+def test_a_normal_pass_announces(orch):
+    finished(orch, 597)
+    orch.run_once()
+    assert len(cleanup_notes(orch)) == 1
