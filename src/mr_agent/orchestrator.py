@@ -15,7 +15,7 @@ from pathlib import Path
 from mr_agent import config, credentials, delivery, policy, stack, trust, worktree as wtm
 from mr_agent.agents.poteto import SandboxUnavailable, implement
 from mr_agent.agents.resolution import render_comment, resolve_comment
-from mr_agent.agents.runner import AgentRunner
+from mr_agent.agents.runner import AgentRunner, Meter, Spend
 from mr_agent.collector import _is_trusted
 from mr_agent.config import Config, PolicyConfig, ProjectConfig
 from mr_agent.gitlab.base import AuthError, GitLabClient
@@ -136,31 +136,34 @@ class _AgentError(Exception):
     """An agent call raised; the original exception is the __cause__."""
 
 
-async def _agent_call(ctx, call: Callable[[float], Awaitable[tuple]], role: str = "agent", model: str = "",
+async def _agent_call(ctx, call: Callable[[int, Meter], Awaitable[tuple]], role: str = "agent", model: str = "",
                       item: WorkItem | None = None):
-    """Run one agent call with today's remaining budget and record its cost.
+    """Run one agent call with today's remaining token budget and record what it used.
 
-    If the call raises or is cancelled (thread timeout) its real cost is unknown: charge the whole budget it was
-    allowed (max_budget_usd), so the daily limit can never be overrun by failed calls. SandboxUnavailable is raised
+    `call(budget, meter)` returns (result, Spend). If it raises or is cancelled (thread timeout) it is charged the
+    tokens the runner had streamed so far (`meter.tokens`; nothing streamed means 0). SandboxUnavailable is raised
     before any model call, so it costs nothing (`run` checks it at startup anyway)."""
     budget = _budget(ctx)
+    meter = Meter()
 
-    def log(usd: float, ok: bool) -> None:
+    def log(spend: Spend, ok: bool) -> None:
         ctx.store.record_call(item.id if item else None, item.project_id if item else None,
-                              item.mr_iid if item else None, role, model, usd, ok)
+                              item.mr_iid if item else None, role, model, spend.usd, ok, tokens=spend.tokens)
 
     try:
-        out, cost = await call(budget)
+        out, spend = await call(budget, meter)
     except SandboxUnavailable as e:
         raise _AgentError() from e
     except BaseException as e:
-        ctx.store.add_cost(budget)
-        log(budget, False)
+        spend = Spend(tokens=meter.tokens)  # the dollar cost of a failed call is unknown
+        ctx.store.add_usage(spend.tokens)
+        log(spend, False)
         if isinstance(e, Exception):
             raise _AgentError() from e
         raise
-    ctx.store.add_cost(cost)
-    log(cost, True)
+    ctx.store.add_usage(spend.tokens)
+    ctx.store.add_cost(spend.usd)
+    log(spend, not spend.capped)
     return out
 
 
@@ -218,8 +221,8 @@ def _trusted_view(ctx, mr, discussion: Discussion) -> Discussion:
 
 async def _plan(ctx, mr, wt, item, discussion) -> None:
     context = _code_context(wt, discussion)
-    plan = await _agent_call(ctx, lambda budget: resolve_comment(
-        ctx.runner, mr, discussion, context, item.guidance, ctx.cfg, budget, wt=wt),
+    plan = await _agent_call(ctx, lambda budget, meter: resolve_comment(
+        ctx.runner, mr, discussion, context, item.guidance, ctx.cfg, budget, wt=wt, meter=meter),
         role="plan", model=ctx.cfg.model_for("plan"), item=item)
     if plan is None:
         _escalate(ctx, item, "resolution agent returned no plan")
@@ -246,8 +249,8 @@ def _reply_only(ctx, project, wt, item) -> None:
 
 async def _implement_and_validate(ctx, project, wt, item, discussion) -> None:
     role = "retry" if item.attempts >= 1 else "implement"
-    out = await _agent_call(ctx, lambda budget: implement(
-        ctx.runner, wt, item.plan, render_comment(discussion), ctx.cfg, budget, attempt=item.attempts),
+    out = await _agent_call(ctx, lambda budget, meter: implement(
+        ctx.runner, wt, item.plan, render_comment(discussion), ctx.cfg, budget, attempt=item.attempts, meter=meter),
         role="implement", model=ctx.cfg.model_for(role), item=item)
     ctx.store.transition(item, State.VALIDATING, "implemented")
     try:
@@ -314,16 +317,16 @@ def _policy_cfg(cfg: Config, project: ProjectConfig) -> PolicyConfig:
     return PolicyConfig(**{**asdict(cfg.policy), **project.policy_overrides})
 
 
-def _budget(ctx) -> float:
-    """Budget of the next agent call: today's remaining USD capped at limits.usd_per_call. Pauses (and raises
+def _budget(ctx) -> int:
+    """Token budget of the next agent call: what is left today, capped at limits.tokens_per_call. Pauses (and raises
     _Paused) once the daily limit is used up."""
-    remaining = ctx.cfg.limits.usd_per_day - ctx.store.cost_today()
+    remaining = ctx.cfg.limits.tokens_per_day - ctx.store.tokens_today()
     if remaining <= 0:
-        ctx.store.set_flag("paused", "limit:usd_per_day")
-        ctx.store.audit("paused", {"reason": "limit:usd_per_day"})
-        ctx.notify("mr-agent paused: daily AI budget used up (mr-agent resume to continue)")
+        ctx.store.set_flag("paused", "limit:tokens_per_day")
+        ctx.store.audit("paused", {"reason": "limit:tokens_per_day"})
+        ctx.notify("mr-agent paused: daily token budget used up (mr-agent resume to continue)")
         raise _Paused
-    return min(remaining, ctx.cfg.limits.usd_per_call)
+    return min(remaining, ctx.cfg.limits.tokens_per_call)
 
 
 def _code_context(wt: Path, d: Discussion) -> str:

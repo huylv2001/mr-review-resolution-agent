@@ -9,7 +9,7 @@ from claude_agent_sdk.types import SandboxNetworkConfig, SandboxSettings
 
 from mr_agent.agents import prompts
 from mr_agent.agents.prompts import escape_untrusted
-from mr_agent.agents.runner import AgentRunner, log_deny
+from mr_agent.agents.runner import AgentRunner, Meter, Spend, log_deny
 from mr_agent.config import Config
 from mr_agent.guards.agent_guard import agent_env_overlay, make_can_use_tool, scrub_process_env
 from mr_agent.models import Plan
@@ -64,11 +64,12 @@ def _system_prompt(pstack: Path | None) -> str:
 
 
 async def implement(
-    runner: AgentRunner, wt: Path, plan: Plan, comment: str, cfg: Config, budget_usd: float, attempt: int = 0,
-) -> tuple[dict | None, float]:
+    runner: AgentRunner, wt: Path, plan: Plan, comment: str, cfg: Config, budget_tokens: int, attempt: int = 0,
+    meter: Meter | None = None,
+) -> tuple[dict | None, Spend]:
     check_sandbox_support()
-    if budget_usd <= 0:
-        return None, 0.0
+    if budget_tokens <= 0:
+        return None, Spend()
     scrub_process_env()
     pstack = find_pstack()
     if pstack is None:
@@ -113,11 +114,10 @@ async def implement(
         cwd=wt,
         env=agent_env_overlay(),
         max_turns=cfg.max_turns,
-        max_budget_usd=budget_usd,
         model=work_model,
         output_format={"type": "json_schema", "schema": prompts.VERDICT_SCHEMA},
     )
-    out, cost = await runner.run(prompt, options)
+    out, spend = await runner.run(prompt, options, max_tokens=budget_tokens, meter=meter)
     if out is not None:
         final = worktree_fingerprint(wt)
         out = {**out, "worktree_fingerprint": final}
@@ -127,4 +127,4 @@ async def implement(
                 last != final or last.startswith(UNFINGERPRINTABLE) or final.startswith(UNFINGERPRINTABLE))
         else:
             out["tester_ran"] = False
-    return out, cost
+    return out, spend

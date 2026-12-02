@@ -4,7 +4,7 @@ from pathlib import Path
 from claude_agent_sdk import ClaudeAgentOptions
 
 from mr_agent.agents.prompts import PLAN_SCHEMA, RESOLUTION_SYSTEM, escape_untrusted
-from mr_agent.agents.runner import AgentRunner, log_deny
+from mr_agent.agents.runner import AgentRunner, Meter, Spend, log_deny
 from mr_agent.config import Config
 from mr_agent.guards.agent_guard import agent_env_overlay, make_can_use_tool, scrub_process_env
 from mr_agent.models import Category, Discussion, MergeRequest, Plan
@@ -28,11 +28,11 @@ def parse_plan(data: dict | None) -> Plan | None:
 
 async def resolve_comment(
     runner: AgentRunner, mr: MergeRequest, discussion: Discussion, code_context: str,
-    guidance: str | None, cfg: Config, budget_usd: float, wt: Path | None = None,
-) -> tuple[Plan | None, float]:
+    guidance: str | None, cfg: Config, budget_tokens: int, wt: Path | None = None, meter: Meter | None = None,
+) -> tuple[Plan | None, Spend]:
     """One read-only SDK call that turns a review thread into a Plan. `wt` (optional) is the worktree to read."""
-    if budget_usd <= 0:
-        return None, 0.0
+    if budget_tokens <= 0:
+        return None, Spend()
     scrub_process_env()
     where = f"{discussion.path}:{discussion.line}" if discussion.path else "(general)"
     prompt = (
@@ -53,9 +53,8 @@ async def resolve_comment(
             cwd=root,
             env=agent_env_overlay(),
             max_turns=cfg.max_turns,
-            max_budget_usd=budget_usd,
             model=cfg.model_for("plan"),
             output_format={"type": "json_schema", "schema": PLAN_SCHEMA},
         )
-        out, cost = await runner.run(prompt, options)
-    return parse_plan(out), cost
+        out, spend = await runner.run(prompt, options, max_tokens=budget_tokens, meter=meter)
+    return parse_plan(out), spend
