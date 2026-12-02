@@ -8,7 +8,7 @@ from mr_agent.agents.poteto import (
     SandboxUnavailable, check_sandbox_support, find_pstack, implement, sandbox_settings,
 )
 from mr_agent.agents.resolution import resolve_comment
-from mr_agent.agents.runner import SdkRunner
+from mr_agent.agents.runner import Spend, SdkRunner
 from mr_agent.config import Config, PolicyConfig
 from mr_agent.models import Category, Discussion, MergeRequest, Note, Plan, User, ValidationReport
 from mr_agent.policy import decide
@@ -27,30 +27,33 @@ def disc(body: str, username: str = "alice") -> Discussion:
 
 
 class FakeRunner:
-    def __init__(self, output=None, cost=0.5):
-        self.output, self.cost, self.calls = output, cost, []
+    def __init__(self, output=None, cost=0.5, tokens=100):
+        self.output, self.cost, self.tokens, self.calls = output, cost, tokens, []
+        self.caps, self.meters = [], []
 
-    async def run(self, prompt, options):
+    async def run(self, prompt, options, max_tokens=None, meter=None):
         self.calls.append((prompt, options))
-        return self.output, self.cost
+        self.caps.append(max_tokens)
+        self.meters.append(meter)
+        return self.output, Spend(tokens=self.tokens, usd=self.cost)
 
 
 def run(coro):
     return asyncio.run(coro)
 
 
-def resolve(runner, body="rename x", budget=1.0, username="alice"):
+def resolve(runner, body="rename x", budget=100_000, username="alice"):
     return run(resolve_comment(runner, MR, disc(body, username), "def x(): ...", None, CFG, budget))
 
 
 def test_resolution_tools_read_only():
     r = FakeRunner(PLAN_DICT)
-    plan, cost = resolve(r)
+    plan, spend = resolve(r)
     opts = r.calls[0][1]
-    assert plan == PLAN and cost == 0.5
+    assert plan == PLAN and spend == Spend(tokens=100, usd=0.5)
     assert opts.tools == ["Read", "Grep", "Glob"]
     assert opts.output_format["type"] == "json_schema"
-    assert opts.max_budget_usd == 1.0 and opts.model == CFG.model and opts.max_turns == CFG.max_turns
+    assert opts.max_budget_usd is None and opts.model == CFG.model and opts.max_turns == CFG.max_turns
 
 
 def test_resolution_wraps_comment_untrusted():
@@ -70,15 +73,15 @@ def test_comment_cannot_close_untrusted_block():
 
 
 def test_failed_result_returns_none():
-    plan, cost = resolve(FakeRunner(None, 0.2))
-    assert plan is None and cost == 0.2
+    plan, spend = resolve(FakeRunner(None, 0.2))
+    assert plan is None and spend.usd == 0.2
     assert resolve(FakeRunner({"kind": "bogus"}, 0.1))[0] is None
 
 
 def test_zero_budget_skips_call(tmp_path):
     r = FakeRunner(PLAN_DICT)
-    assert resolve(r, budget=0) == (None, 0.0)
-    assert run(implement(r, tmp_path, PLAN, "c", CFG, 0)) == (None, 0.0)
+    assert resolve(r, budget=0) == (None, Spend())
+    assert run(implement(r, tmp_path, PLAN, "c", CFG, 0)) == (None, Spend())
     assert r.calls == []
 
 
@@ -86,10 +89,10 @@ def poteto_opts(tmp_path, monkeypatch, base=None):
     monkeypatch.setattr(poteto, "check_sandbox_support", lambda: None)
     monkeypatch.setattr(poteto, "worktree_fingerprint", lambda wt: "fp123")
     r = FakeRunner({"reviewer_verdict": "resolves", "reviewer_notes": "ok"})
-    out, cost = run(implement(r, tmp_path, PLAN, "rename x", CFG, 2.0))
+    out, spend = run(implement(r, tmp_path, PLAN, "rename x", CFG, 200_000))
     assert out == {"reviewer_verdict": "resolves", "reviewer_notes": "ok", "worktree_fingerprint": "fp123",
                    "tester_ran": False}
-    assert cost == 0.5
+    assert spend.usd == 0.5
     return r.calls[0]
 
 
@@ -162,7 +165,7 @@ def test_options_never_auto_allow(tmp_path, monkeypatch):
     assert not set(opts.allowed_tools) & {"Bash", "Edit", "Write", "Read", "MultiEdit"}
     assert opts.permission_mode == "default" and opts.setting_sources == []
     assert opts.can_use_tool is not None and opts.cwd == tmp_path
-    assert opts.max_budget_usd == 2.0 and opts.max_turns == CFG.max_turns
+    assert opts.max_budget_usd is None and opts.max_turns == CFG.max_turns
     rr = FakeRunner(PLAN_DICT)
     resolve(rr)
     ro = rr.calls[0][1]
@@ -252,9 +255,11 @@ def test_sdk_runner_returns_cost_on_error(monkeypatch):
 
     monkeypatch.setattr(runner, "query", fake_query)
     fake_query.sub = "success"
-    assert run(SdkRunner().run("p", ClaudeAgentOptions())) == ({"a": 1}, 0.7)
+    out, spend = run(SdkRunner().run("p", ClaudeAgentOptions()))
+    assert out == {"a": 1} and spend.usd == 0.7
     fake_query.sub = "error_max_budget_usd"
-    assert run(SdkRunner().run("p", ClaudeAgentOptions())) == (None, 0.7)
+    out, spend = run(SdkRunner().run("p", ClaudeAgentOptions()))
+    assert out is None and spend.usd == 0.7
 
 
 class DispatchingRunner(FakeRunner):
@@ -264,7 +269,7 @@ class DispatchingRunner(FakeRunner):
         super().__init__({"reviewer_verdict": "resolves", "reviewer_notes": "ok"})
         self.dispatches, self.agent_tool, self.other_tool = dispatches, agent_tool, other_tool
 
-    async def run(self, prompt, options):
+    async def run(self, prompt, options, max_tokens=None, meter=None):
         (matcher,) = options.hooks["PreToolUse"]
         assert matcher.matcher == "Task|Agent"
         inputs = [{"subagent_type": "tester_reviewer", "prompt": "x"}] * self.dispatches
@@ -275,14 +280,14 @@ class DispatchingRunner(FakeRunner):
                 res = await cb({"hook_event_name": "PreToolUse", "tool_name": self.agent_tool,
                                 "tool_input": tool_input, "tool_use_id": "t"}, "t", None)
                 assert res == {}
-        return await super().run(prompt, options)
+        return await super().run(prompt, options, max_tokens, meter)
 
 
 def _run_tester(tmp_path, monkeypatch, runner, fps):
     monkeypatch.setattr(poteto, "check_sandbox_support", lambda: None)
     it = iter(fps)
     monkeypatch.setattr(poteto, "worktree_fingerprint", lambda wt: next(it))
-    return run(implement(runner, tmp_path, PLAN, "c", CFG, 1.0))[0]
+    return run(implement(runner, tmp_path, PLAN, "c", CFG, 100_000))[0]
 
 
 @pytest.mark.parametrize("tool", ["Task", "Agent"])
@@ -347,3 +352,25 @@ def test_every_role_falls_back_to_the_general_model_by_default(tmp_path):
     run(implement(r, tmp_path, PLAN, "c", CFG, 1.0))
     opts = r.calls[0][1]
     assert {opts.model, opts.agents["coder"].model, opts.agents["tester_reviewer"].model} == {CFG.model}
+
+
+# --- token budgets ---
+
+def test_agents_do_not_set_a_dollar_budget(tmp_path, monkeypatch):
+    r = FakeRunner(PLAN_DICT)
+    resolve(r)
+    assert r.calls[0][1].max_budget_usd is None
+    _, opts = poteto_opts(tmp_path, monkeypatch)
+    assert opts.max_budget_usd is None
+
+
+def test_agents_pass_the_cap_and_meter_to_the_runner(tmp_path, monkeypatch):
+    from mr_agent.agents.runner import Meter
+    r = FakeRunner(PLAN_DICT)
+    meter = Meter()
+    run(resolve_comment(r, MR, disc("x"), "", None, CFG, 12_345, meter=meter))
+    assert r.caps == [12_345] and r.meters == [meter]
+    monkeypatch.setattr(poteto, "check_sandbox_support", lambda: None)
+    r2 = FakeRunner({"reviewer_verdict": "resolves", "reviewer_notes": "ok"})
+    run(implement(r2, tmp_path, PLAN, "c", CFG, 777, meter=meter))
+    assert r2.caps == [777] and r2.meters == [meter]

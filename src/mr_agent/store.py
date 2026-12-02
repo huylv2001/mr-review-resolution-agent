@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS notices (
 );
 CREATE TABLE IF NOT EXISTS flags (name TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS cost (day TEXT PRIMARY KEY, usd REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS usage (day TEXT PRIMARY KEY, tokens INTEGER NOT NULL);
 """
 
 
@@ -78,6 +79,9 @@ class Store:
         for col in ("approved_sha", "comment_text", "comment_author"):
             if col not in cols:
                 self.conn.execute(f"ALTER TABLE items ADD COLUMN {col} TEXT")
+        call_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(agent_calls)")}
+        if "tokens" not in call_cols:
+            self.conn.execute("ALTER TABLE agent_calls ADD COLUMN tokens INTEGER NOT NULL DEFAULT 0")
         self.conn.commit()
 
     def _item(self, r: sqlite3.Row) -> WorkItem:
@@ -202,10 +206,11 @@ class Store:
     # --- cost log: one row per agent call, to see where the money goes ---
 
     def record_call(self, item_id: int | None, project_id: int | None, mr_iid: int | None, role: str, model: str,
-                    usd: float, ok: bool, now: float | None = None) -> None:
-        self.conn.execute("INSERT INTO agent_calls (ts, item_id, project_id, mr_iid, role, model, usd, ok)"
-                          " VALUES (?,?,?,?,?,?,?,?)",
-                          (time.time() if now is None else now, item_id, project_id, mr_iid, role, model, usd, int(ok)))
+                    usd: float, ok: bool, now: float | None = None, tokens: int = 0) -> None:
+        self.conn.execute("INSERT INTO agent_calls (ts, item_id, project_id, mr_iid, role, model, usd, ok, tokens)"
+                          " VALUES (?,?,?,?,?,?,?,?,?)",
+                          (time.time() if now is None else now, item_id, project_id, mr_iid, role, model, usd, int(ok),
+                           tokens))
         self.conn.commit()
 
     def calls_since(self, ts: float) -> list[dict]:
@@ -308,6 +313,22 @@ class Store:
     def cost_today(self) -> float:
         r = self.conn.execute("SELECT usd FROM cost WHERE day=?", (date.today().isoformat(),)).fetchone()
         return r["usd"] if r else 0.0
+
+    @staticmethod
+    def today() -> str:
+        return date.today().isoformat()
+
+    def add_usage(self, tokens: int, day: str | None = None) -> None:
+        """Add (or, negative, refund) tokens on `day` (default today). A reservation that spans midnight refunds the
+        day it was charged."""
+        self.conn.execute("INSERT INTO usage (day, tokens) VALUES (?,?)"
+                          " ON CONFLICT(day) DO UPDATE SET tokens = tokens + excluded.tokens",
+                          (day or self.today(), int(tokens)))
+        self.conn.commit()
+
+    def tokens_today(self) -> int:
+        r = self.conn.execute("SELECT tokens FROM usage WHERE day=?", (self.today(),)).fetchone()
+        return r["tokens"] if r else 0
 
     def get_flag(self, name: str) -> str | None:
         r = self.conn.execute("SELECT value FROM flags WHERE name=?", (name,)).fetchone()

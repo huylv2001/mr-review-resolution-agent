@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 from claude_agent_sdk import ClaudeAgentOptions, HookMatcher
 
-from mr_agent.agents.runner import AgentRunner, log_deny
+from mr_agent.agents.runner import AgentRunner, Meter, Spend, log_deny
 from mr_agent.config import Config, UiVerifyConfig
 from mr_agent.guards.agent_guard import agent_env_overlay, scrub_process_env
 from mr_agent.ui_verify.device import Device
@@ -135,14 +135,15 @@ def _ui_hook(steps: list[str], on_screenshot: Callable[[], None]):
 
 async def verify_screens(
     runner: AgentRunner, device: Device, app_id: str, targets: list[UiTarget], cfg: Config, uv: UiVerifyConfig,
-    budget_usd: float, on_screenshot: Callable[[], None], steps: list[str], platform: str = "ios",
-) -> tuple[list[Visit] | None, float]:
-    """Visit the screen of every target. Returns (visits in target order | None, cost).
+    budget_tokens: int, on_screenshot: Callable[[], None], steps: list[str], platform: str = "ios",
+    meter: Meter | None = None,
+) -> tuple[list[Visit] | None, Spend]:
+    """Visit the screen of every target. Returns (visits in target order | None, Spend).
 
     `steps` is filled from the real tool calls. `on_screenshot` runs before each `take_screenshot` call. A runner
-    exception propagates: the caller charges the whole budget then."""
-    if budget_usd <= 0 or not targets:
-        return None, 0.0
+    exception propagates: the caller charges the whole budget then. The runner stops the call at `budget_tokens`."""
+    if budget_tokens <= 0 or not targets:
+        return None, Spend()
     scrub_process_env()
     options = ClaudeAgentOptions(
         tools=[],
@@ -153,15 +154,14 @@ async def verify_screens(
         hooks={"PreToolUse": [HookMatcher(matcher="mcp__maestro__.*", hooks=[_ui_hook(steps, on_screenshot)])]},
         env=agent_env_overlay(),
         max_turns=uv.max_steps,
-        max_budget_usd=budget_usd,
         model=cfg.model,
         output_format={"type": "json_schema", "schema": VERIFY_SCHEMA},
     )
-    out, cost = await runner.run(_prompt(device, app_id, targets, platform), options)
+    out, spend = await runner.run(_prompt(device, app_id, targets, platform), options, max_tokens=budget_tokens, meter=meter)
     parsed = parse_visits(out)
     if parsed is None:
-        return None, cost
+        return None, spend
     by_id = {v.item_id: v for v in parsed}
     visits = [by_id.get(t.item_id) or Visit(t.item_id, False, "", "the agent returned no result for this item", "low")
               for t in targets]
-    return visits, cost
+    return visits, spend

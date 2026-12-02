@@ -80,38 +80,50 @@ class FakeRunner:
     """
 
     def __init__(self, plans=None, edits=None, verdict=None, cost=0.1, tester="ran", delay=0.0,
-                 slow=("resolve", "implement"), fail=()):
+                 slow=("resolve", "implement"), fail=(), tokens=1000, fail_tokens=0):
         self.plans = list(plans or [CODE_PLAN])
         self.edits = list(edits or [write_none_fix])
         self.verdict = verdict or {"reviewer_verdict": "resolves", "reviewer_notes": "looks right"}
         self.cost, self.tester, self.delay, self.slow, self.fail = cost, tester, delay, slow, fail
+        self.tokens, self.fail_tokens = tokens, fail_tokens  # fail_tokens: streamed before a failing call raises
+        self.caps: list = []
         self.calls: list[tuple[str, str, object]] = []
 
     @staticmethod
     def _next(seq):
         return seq.pop(0) if len(seq) > 1 else seq[0]
 
-    async def _hang(self, kind):
+    async def _hang(self, kind, meter=None):
         if kind in self.fail:
+            if meter is not None:
+                meter.tokens = self.fail_tokens
             raise RuntimeError(f"{kind} crashed")
+        if meter is not None and self.delay and kind in self.slow:
+            meter.tokens = self.fail_tokens
         if self.delay and kind in self.slow:
             await asyncio.sleep(self.delay)
 
-    async def run(self, prompt, options):
+    async def run(self, prompt, options, max_tokens=None, meter=None):
         if not options.agents:
             self.calls.append(("resolve", prompt, options))
-            await self._hang("resolve")
-            return copy.deepcopy(self._next(self.plans)), self.cost
+            self.caps.append(max_tokens)
+            await self._hang("resolve", meter)
+            return copy.deepcopy(self._next(self.plans)), self._spend()
         self.calls.append(("implement", prompt, options))
+        self.caps.append(max_tokens)
         wt = Path(options.cwd)
         self._next(self.edits)(wt)
-        await self._hang("implement")
+        await self._hang("implement", meter)
         if self.tester in ("ran", "modified"):
             hook = options.hooks["PreToolUse"][0].hooks[0]
             await hook({"tool_input": {"subagent_type": "tester_reviewer"}}, None, None)
         if self.tester == "modified":
             (wt / "calc.py").write_text((wt / "calc.py").read_text() + "# touched by tester\n")
-        return dict(self.verdict), self.cost
+        return dict(self.verdict), self._spend()
+
+    def _spend(self):
+        from mr_agent.agents.runner import Spend
+        return Spend(tokens=self.tokens, usd=self.cost)
 
     def kinds(self):
         return [c[0] for c in self.calls]

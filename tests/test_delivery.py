@@ -364,11 +364,11 @@ def test_push_rate_limit_pauses(env):
     assert len(env.kinds("push")) == 10
 
 
-def test_cost_limit_pauses(env):
+def test_token_limit_pauses(env):
     env.approve()
-    env.store.add_cost(25.0)
+    env.store.add_usage(5_000_000)
     assert env.step().state == State.APPROVED
-    assert env.store.get_flag("paused") == "limit:usd_per_day"
+    assert env.store.get_flag("paused") == "limit:tokens_per_day"
 
 
 def test_reply_rate_limit_pauses(env):

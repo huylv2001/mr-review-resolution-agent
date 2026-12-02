@@ -138,7 +138,7 @@ def _pause_if_over(store: Store, cfg: Config, *names: str) -> bool:
     """Set paused=limit:<name> for the first exceeded limit among `names`; True if paused."""
     lim = cfg.limits
     over = {
-        "usd_per_day": lambda: store.cost_today() >= lim.usd_per_day,
+        "tokens_per_day": lambda: store.tokens_today() >= lim.tokens_per_day,
         "push_per_hour": lambda: store.count_events("push", 3600) >= lim.push_per_hour,
         "reply_per_day": lambda: store.count_events("reply", 86400) >= lim.reply_per_day,
     }
@@ -212,7 +212,7 @@ def _push_audited(store: Store, item: WorkItem) -> dict | None:
 
 
 def _push_step(gl, store, item, cfg, wt, secrets) -> WorkItem:
-    if _pause_if_over(store, cfg, "usd_per_day", "push_per_hour"):
+    if _pause_if_over(store, cfg, "tokens_per_day", "push_per_hour"):
         return item
     mr = gl.get_mr(item.project_id, item.mr_iid)
     if mr.state != "opened":
@@ -256,7 +256,7 @@ NO_CI_REASON = "no CI result for the pushed commit (no pipeline ran or it was sk
 
 
 def _ci_step(gl, store, item, cfg, now, secrets, notify=None) -> WorkItem:
-    if _pause_if_over(store, cfg, "usd_per_day"):
+    if _pause_if_over(store, cfg, "tokens_per_day"):
         return item
     status = gl.pipeline_status(item.project_id, item.commit_sha)
     if status in ("failed", "canceled"):
@@ -297,7 +297,7 @@ def _reply_only_step(gl, store, item, cfg, secrets) -> WorkItem:
     """APPROVED reply-only item: same guards as a code item, minus push and CI. APPROVED -> DELIVERED -> DONE."""
     if item.diff_hash != _NO_DIFF_HASH:  # a code approval that lost its sha must never go out as a bare reply
         return store.transition(item, State.AWAITING_APPROVAL, "approval_mismatch")
-    if _pause_if_over(store, cfg, "usd_per_day"):
+    if _pause_if_over(store, cfg, "tokens_per_day"):
         return item
     mr = gl.get_mr(item.project_id, item.mr_iid)
     if mr.state != "opened":

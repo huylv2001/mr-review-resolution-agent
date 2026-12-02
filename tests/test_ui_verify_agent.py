@@ -3,6 +3,7 @@ import asyncio
 import pytest
 from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
+from mr_agent.agents.runner import Spend
 from mr_agent.config import Config, UiVerifyConfig
 from mr_agent.ui_verify.agent import VERIFY_SCHEMA, UiTarget, Visit, parse_visits, verify_screens
 
@@ -12,16 +13,18 @@ APP = "vn.x.App"
 class ScriptedRunner:
     """An AgentRunner that records the call and returns a scripted result."""
 
-    def __init__(self, out=None, cost=0.3, raises=None):
-        self.out, self.cost, self.raises = out, cost, raises
+    def __init__(self, out=None, cost=0.3, raises=None, tokens=300):
+        self.out, self.cost, self.raises, self.tokens = out, cost, raises, tokens
+        self.cap, self.meter = None, None
         self.prompt = None
         self.options = None
 
-    async def run(self, prompt, options):
+    async def run(self, prompt, options, max_tokens=None, meter=None):
         self.prompt, self.options = prompt, options
+        self.cap, self.meter = max_tokens, meter
         if self.raises:
             raise self.raises
-        return self.out, self.cost
+        return self.out, Spend(tokens=self.tokens, usd=self.cost)
 
 
 class Device:
@@ -33,7 +36,7 @@ def targets():
             UiTarget(2, "Fix the spacing", "tweaks padding", ["b/Row.swift"], "diff --git a/y b/y\n+pad")]
 
 
-def call(runner, tgts=None, budget=1.0, on_screenshot=lambda: None, steps=None, uv=None, cfg=None):
+def call(runner, tgts=None, budget=100_000, on_screenshot=lambda: None, steps=None, uv=None, cfg=None):
     return asyncio.run(verify_screens(runner, Device(), APP, tgts if tgts is not None else targets(),
                                       cfg or Config(gitlab_url="https://gl.example.com", model="claude-sonnet-5-5"),
                                       uv or UiVerifyConfig(max_steps=25), budget, on_screenshot,
@@ -86,25 +89,25 @@ def test_prompt_explains_the_flow_format():
 
 def test_limits_and_model_come_from_the_config():
     r = ScriptedRunner(GOOD)
-    call(r, budget=0.75, uv=UiVerifyConfig(max_steps=25), cfg=Config(gitlab_url="u", model="claude-sonnet-5-5"))
+    call(r, budget=750, uv=UiVerifyConfig(max_steps=25), cfg=Config(gitlab_url="u", model="claude-sonnet-5-5"))
     o = r.options
-    assert (o.max_turns, o.max_budget_usd, o.model) == (25, 0.75, "claude-sonnet-5-5")
+    assert (o.max_turns, o.max_budget_usd, o.model) == (25, None, "claude-sonnet-5-5") and r.cap == 750
     assert o.output_format == {"type": "json_schema", "schema": VERIFY_SCHEMA}
 
 
 def test_zero_budget_makes_no_call():
     r = ScriptedRunner(GOOD)
-    assert call(r, budget=0) == (None, 0.0) and r.options is None
+    assert call(r, budget=0) == (None, Spend()) and r.options is None
 
 
 def test_no_targets_make_no_call():
     r = ScriptedRunner(GOOD)
-    assert call(r, tgts=[]) == (None, 0.0) and r.options is None
+    assert call(r, tgts=[]) == (None, Spend()) and r.options is None
 
 
 def test_visits_come_back_with_the_cost():
-    visits, cost = call(ScriptedRunner(GOOD, cost=0.42))
-    assert cost == 0.42
+    visits, spend = call(ScriptedRunner(GOOD, cost=0.42, tokens=321))
+    assert spend == Spend(tokens=321, usd=0.42)
     assert visits == [Visit(1, True, "Short player with the badge", "badge top-left", "high"),
                       Visit(2, False, "", "could not find the row", "low")]
 
@@ -129,7 +132,7 @@ def test_parse_visits_accepts_the_schema_shape():
 
 
 def test_bad_output_means_no_visits_but_the_cost_is_kept():
-    assert call(ScriptedRunner({"visits": "x"}, cost=0.2)) == (None, 0.2)
+    assert call(ScriptedRunner({"visits": "x"}, cost=0.2, tokens=50)) == (None, Spend(tokens=50, usd=0.2))
 
 
 def hook(r):
@@ -180,7 +183,7 @@ def test_a_runner_exception_propagates_so_the_caller_can_charge_the_budget():
 
 def _platform_call(runner, platform):
     return asyncio.run(verify_screens(runner, Device(), APP, targets(), Config(gitlab_url="https://gl.example.com"),
-                                      UiVerifyConfig(), 1.0, lambda: None, [], platform))
+                                      UiVerifyConfig(), 100_000, lambda: None, [], platform))
 
 
 def test_the_prompt_names_the_platform():

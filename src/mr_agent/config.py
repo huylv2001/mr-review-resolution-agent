@@ -39,7 +39,7 @@ class UiVerifyConfig:
     baseline: str = "after_only"
     build_timeout_s: int = 3600
     timeout_s: int = 900
-    max_usd: float = 1.0
+    max_tokens: int = 1_000_000      # tokens of one verification run (see Limits.count_cache_reads)
     max_steps: int = 40
     targets: dict[str, PlatformTarget] = field(default_factory=dict)  # from the ios / android sub-tables
 
@@ -52,6 +52,8 @@ class UiVerifyConfig:
         return {self.platform: PlatformTarget(**{n: getattr(self, n) for n in _TARGET_FIELDS})}
 
     def validate(self) -> None:
+        if self.max_tokens <= 0:
+            raise ValueError(f"ui_verify.max_tokens must be positive (got {self.max_tokens})")
         if not self.enabled:
             return
         if self.baseline != "after_only":
@@ -111,8 +113,14 @@ class PolicyConfig:
 class Limits:
     push_per_hour: int = 10
     reply_per_day: int = 30
-    usd_per_day: float = 20.0
-    usd_per_call: float = 5.0  # max_budget_usd of one agent call (also what a failed call is charged)
+    tokens_per_day: int = 5_000_000   # input + output + cache creation (cache reads only with count_cache_reads)
+    tokens_per_call: int = 600_000    # cap of one agent call; the runner stops the call when it is exceeded
+    count_cache_reads: bool = False
+
+    def validate(self) -> None:
+        for name in ("tokens_per_day", "tokens_per_call"):
+            if getattr(self, name) <= 0:
+                raise ValueError(f"limits.{name} must be positive (got {getattr(self, name)})")
 
 
 @dataclass
@@ -180,12 +188,20 @@ def save(cfg: Config) -> None:
     _path().write_text(tomli_w.dumps(d))
 
 
+RENAMED_KEYS = {  # keys of older versions: the warning says what replaces them (matched after `projects.<id>.`)
+    "limits.usd_per_day": "limits.tokens_per_day",
+    "limits.usd_per_call": "limits.tokens_per_call",
+    "ui_verify.max_usd": "ui_verify.max_tokens",
+}
+
+
 def _known(cls, d: dict, where: str) -> dict:
     """The keys of d that cls accepts; every other key is reported on stderr and ignored."""
     names = {f.name for f in fields(cls)}
     for k in d:
         if k not in names:
-            print(f"mr-agent: ignoring unknown config key {where}{k}", file=sys.stderr)
+            hint = RENAMED_KEYS.get(re.sub(r"^projects\.\d+\.", "", f"{where}{k}"))
+            print(f"mr-agent: ignoring unknown config key {where}{k}" + (f" (use {hint})" if hint else ""), file=sys.stderr)
     return {k: v for k, v in d.items() if k in names}
 
 
@@ -218,5 +234,6 @@ def load() -> Config | None:
     d["policy"] = PolicyConfig(**_known(PolicyConfig, d.get("policy", {}), "policy."))
     d["limits"] = Limits(**_known(Limits, d.get("limits", {}), "limits."))
     cfg = Config(**d)
+    cfg.limits.validate()
     cfg.validate()
     return cfg

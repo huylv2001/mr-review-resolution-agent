@@ -236,3 +236,54 @@ def test_calls_since_filters_by_time(store):
     store.record_call(1, 1, 7, "plan", "m", 0.1, True, now=100.0)
     store.record_call(1, 1, 7, "plan", "m", 0.2, True, now=500.0)
     assert [r["usd"] for r in store.calls_since(300.0)] == [0.2]
+
+
+# --- tokens ---
+
+def test_add_usage_accumulates_per_day(store):
+    store.add_usage(100)
+    store.add_usage(50)
+    assert store.tokens_today() == 150
+
+
+def test_tokens_today_is_zero_without_rows(store):
+    assert store.tokens_today() == 0
+
+
+def test_add_usage_with_a_negative_amount_refunds(store):
+    store.add_usage(1000)
+    store.add_usage(-400)
+    assert store.tokens_today() == 600
+
+
+def test_add_usage_for_an_explicit_day_does_not_touch_today(store):
+    store.add_usage(-300, day="2020-01-01")
+    store.add_usage(7)
+    assert store.tokens_today() == 7
+    assert store.conn.execute("SELECT tokens FROM usage WHERE day='2020-01-01'").fetchone()[0] == -300
+
+
+def test_today_is_the_iso_date(store):
+    from datetime import date
+    assert store.today() == date.today().isoformat()
+
+
+def test_record_call_stores_tokens_and_defaults_to_zero(store):
+    store.record_call(1, 1, 7, "plan", "m", 0.1, True, now=10.0, tokens=1234)
+    store.record_call(1, 1, 7, "plan", "m", 0.1, True, now=11.0)
+    assert [c["tokens"] for c in store.calls_since(0)] == [1234, 0]
+
+
+def test_an_old_database_without_the_tokens_column_is_migrated(tmp_path):
+    import sqlite3
+
+    from mr_agent.store import Store
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE agent_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, item_id INTEGER, "
+                 "project_id INTEGER, mr_iid INTEGER, role TEXT NOT NULL, model TEXT NOT NULL, usd REAL NOT NULL, ok INTEGER NOT NULL)")
+    conn.execute("INSERT INTO agent_calls (ts, role, model, usd, ok) VALUES (1.0, 'plan', 'm', 0.5, 1)")
+    conn.commit()
+    conn.close()
+    rows = Store(path).calls_since(0)
+    assert rows[0]["tokens"] == 0 and rows[0]["usd"] == 0.5

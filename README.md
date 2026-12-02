@@ -175,7 +175,7 @@ While something waits for you, nothing touches GitLab: the branch, patch and dra
 | `mr-agent pause` / `mr-agent resume` | Emergency brake; `resume` also clears a pause set by a usage limit |
 | `mr-agent trust` / `mr-agent trust promote CATEGORY` | See [Trust ladder](#trust-ladder) |
 | `mr-agent audit [--limit N]` | Newest audit entries first (default 50), known secrets redacted |
-| `mr-agent cost [--days N]` | Where the money went: calls, cost and failed-call charges by role and model, the most expensive items, today against the daily limit. See [Keeping costs down](#keeping-costs-down) |
+| `mr-agent cost [--days N]` | Where the tokens went: calls and tokens (with a dollar estimate) by role and model, failed or capped calls, the most expensive items, today against the daily token limit. See [Keeping costs down](#keeping-costs-down) |
 | `mr-agent ui-verify MR [--platform ios\|android] [--item ID] [--project ID] [--purge]` | Optional: build the MR's tip once and photograph the screen of each UI item that waits for approval. Slow and costs money; see [UI verification](#ui-verification-optional) |
 
 Notes:
@@ -232,9 +232,13 @@ the installed skill points at it. `mr-agent run` (the poller) and anything that 
 
 ## Keeping costs down
 
-`mr-agent cost [--days N]` shows where the money went (every agent call is logged with its role, model and cost):
-totals by role and model, what failed calls were charged (a failed call is charged its whole `usd_per_call`), the
-most expensive items, and today's spend against the daily limit. Use it before tuning anything.
+Budgets are counted in **tokens** (input + output + cache creation; cache reads are free unless you set
+`limits.count_cache_reads = true`), not dollars: a subscription has no per-call price, and tokens are what you can
+actually cap. Dollars appear only as an estimate next to the tokens.
+
+`mr-agent cost [--days N]` shows where the tokens went (every agent call is logged with its role, model, tokens and
+estimated cost): totals by role and model, the calls that failed or hit their cap (charged only the tokens they had
+streamed), the most expensive items, and today's tokens against the daily limit. Use it before tuning anything.
 
 Three levers, all in `config.toml`:
 
@@ -252,7 +256,10 @@ Three levers, all in `config.toml`:
 - **Skip comments that are not worth an agent call.** `ignore_authors = ["review-bot"]` drops every comment of a user;
   `skip_patterns = ["· low\\]", "(?i)^nit:"]` drops comments whose body matches. A skipped comment creates no item and
   costs nothing; it is written once to the audit log as `filtered_comment` (see `mr-agent audit`).
-- **Limits.** `max_turns`, `limits.usd_per_call` and `limits.usd_per_day` cap a single call and a day.
+- **Limits.** `max_turns`, `limits.tokens_per_call` (default 600 000) and `limits.tokens_per_day` (default 5 000 000) cap a
+  single call and a day. A call that reaches its cap is stopped.
+- **Migrating from dollars.** `limits.usd_per_day`, `limits.usd_per_call` and `ui_verify.max_usd` are ignored with a
+  warning that names the replacement; set `tokens_per_day`, `tokens_per_call` and `max_tokens` instead.
 
 ## Skip notices
 
@@ -303,7 +310,7 @@ platform, and for iOS Xcode; for Android see [Android](#android) below.
 [projects.12345.ui_verify]                    # one block per project; a project without it is never verified
 enabled = true
 # auto = false          # true: the scheduler starts it by itself (at most one run per MR per 30 minutes)
-# build_timeout_s = 3600, timeout_s = 900, max_usd = 1.0, max_steps = 40   # per platform run
+# build_timeout_s = 3600, timeout_s = 900, max_tokens = 1_000_000, max_steps = 40   # per platform run
 
 [projects.12345.ui_verify.ios]                # one table per platform you want verified
 app_id = "com.example.MyApp"                # bundle id of the app
@@ -339,8 +346,8 @@ start and stops it at the end. Your own emulators and physical devices are never
 `build_cmd` runs in a detached copy of the commit (never in your MR worktree; `app_path` is looked up inside that copy and may not point outside it, so copy the `.app` there) with `MR_AGENT_SHA`, `MR_AGENT_DEVICE` and
 `MR_AGENT_BUILD_DIR` (a persistent per-project cache, so later builds are incremental). Only the build is sandboxed
 (no outbound network except localhost, no Keychain, writes only to the copy, temp dirs, caches and the build cache), so
-dependencies must already be cached. `max_usd` is the total budget of one run; the spike measured about $0.50 for one
-small item, so raise it for MRs with several UI items. The whole `max_usd` is reserved when the agent session starts and the unused part is refunded when it ends normally, so a failed, timed-out or killed run is charged all of it.
+dependencies must already be cached. `max_tokens` is the total token budget of one run (one Android screen took about $0.18 in the spike; raise it for MRs
+with several UI items). The whole `max_tokens` is reserved when the agent session starts and the unused part is refunded when it ends normally, so a failed, timed-out or killed run is charged all of it.
 
 Evidence lives in `~/.config/mr-agent/evidence/<item>/<commit>/<platform>/` (mode `0700`). It is deleted when the MR is merged or
 closed, 14 days after the item ends, or at once with `mr-agent ui-verify --purge`.
@@ -480,9 +487,9 @@ guard is a best-effort policy layer; the controls that matter are the sandbox, t
 10. **Transparent replies.** Every reply ends with `— 🤖 drafted by mr-agent`. Replies with an @mention,
    a deadline promise (`tomorrow`, `next week`, `deadline`) or more than 1500 characters are blocked.
 11. **Brakes and quotas.** `mr-agent pause` / `resume`; defaults of 10 pushes per hour, 30 replies per day
-    and USD 20 per day of model usage (`[limits]`); exceeding one pauses the agent (`resume` to continue).
-    Each agent call may spend at most `usd_per_call` (default USD 5) or what is left of the day, whichever
-    is smaller; a failed or timed-out call is charged that full amount. `mr-agent run` checks the agent
+    and 5 000 000 tokens per day of model usage (`[limits]`); exceeding one pauses the agent (`resume` to continue).
+    Each agent call may use at most `tokens_per_call` (default 600 000) or what is left of the day, whichever is
+    smaller, and is stopped when it reaches it; a failed or timed-out call is charged the tokens it had streamed. `mr-agent run` checks the agent
     sandbox once at startup and refuses to start without it, so a missing sandbox never costs budget.
 13. **Commit stack reconciliation.** At the start of every pass over an MR, the worktree must equal the
     remote branch plus the commits of the MR's live, unpushed items, in order. Anything else (a commit left
@@ -551,8 +558,9 @@ require_checks = true              # never auto-deliver a code change when no li
 [limits]
 push_per_hour = 10
 reply_per_day = 30
-usd_per_day = 20.0
-usd_per_call = 5.0                 # cap of one agent call; a failed call is charged this much
+tokens_per_day = 5_000_000         # input + output + cache creation, all agent calls of a day
+tokens_per_call = 600_000          # cap of one agent call; the call is stopped when it reaches it
+# count_cache_reads = false        # true: cache reads count too (they are cheap, so off by default)
 
 [projects.12345]                    # one table per monitored project id
 local_path = "/Users/you/code/my-app"   # required; absolute path (`~` is not expanded yet)
@@ -612,7 +620,7 @@ then found the issues below. Fixed so far:
 - **C2–C4** commit-stack reconciliation: a follow-up review note, an agent-made commit, or a rebase /
   force-push of the MR branch no longer wedges the MR. The agent can no longer `git commit` or `git stash`.
 - **I1** skipping or replying to a pushed item no longer resets the stack.
-- **I2** `pause` works in the middle of a pass; `usd_per_call` caps each agent call; the agent sandbox is
+- **I2** `pause` works in the middle of a pass; `limits.tokens_per_call` caps each agent call; the agent sandbox is
   checked once at startup; unknown config keys no longer crash.
 - **I3** questions always need `answer_question` at L3; contradictory plans escalate.
 - **I4** an edited reply, or replying instead of approving a planned diff, demotes the category; demotions

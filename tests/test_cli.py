@@ -755,23 +755,26 @@ def test_ui_verify_turns_sigterm_into_an_interrupt_so_cleanup_runs(home, monkeyp
 # --- mr-agent cost ---
 
 def _calls(store):
-    store.record_call(1, 1, 7, "plan", "sonnet", 0.40, True)
-    store.record_call(1, 1, 7, "implement", "haiku", 0.20, True)
-    store.record_call(2, 1, 8, "plan", "sonnet", 0.50, True)
-    store.record_call(2, 1, 8, "implement", "sonnet", 5.00, False)
+    store.record_call(1, 1, 7, "plan", "sonnet", 0.40, True, tokens=40_000)
+    store.record_call(1, 1, 7, "implement", "haiku", 0.20, True, tokens=20_000)
+    store.record_call(2, 1, 8, "plan", "sonnet", 0.50, True, tokens=50_000)
+    store.record_call(2, 1, 8, "implement", "sonnet", 0.0, False, tokens=500_000)  # capped or failed
 
 
-def test_cost_summarises_by_role_model_and_item(home):
+def test_cost_summarises_by_role_model_and_item_in_tokens(home):
     store = Store(home / "state.db")
     _calls(store)
-    store.add_cost(6.1)
+    store.add_usage(610_000)
+    store.add_cost(1.1)
+    config.save(config.Config(gitlab_url="https://gl.example.com"))
     r = invoke("cost")
     assert r.exit_code == 0, r.output
     out = r.output
-    assert "4 agent calls" in out and "$6.10" in out
+    assert "4 agent calls" in out and "610,000 tokens" in out and "≈ $1.10" in out
     assert "plan" in out and "implement" in out and "sonnet" in out and "haiku" in out
-    assert "failed" in out.lower() and "$5.00" in out
+    assert "failed or capped" in out.lower() and "500,000" in out
     assert "item 2" in out and "!8" in out  # the most expensive item first
+    assert "610,000 of 5,000,000 tokens" in out  # today against the daily limit
 
 
 def test_cost_with_nothing_recorded_says_so(home):
@@ -781,10 +784,44 @@ def test_cost_with_nothing_recorded_says_so(home):
 
 def test_cost_days_option_limits_the_window(home):
     store = Store(home / "state.db")
-    store.record_call(1, 1, 7, "plan", "sonnet", 9.0, True, now=1.0)  # long ago
-    store.record_call(1, 1, 7, "plan", "sonnet", 0.3, True)
+    store.record_call(1, 1, 7, "plan", "sonnet", 9.0, True, now=1.0, tokens=900_000)  # long ago
+    store.record_call(1, 1, 7, "plan", "sonnet", 0.3, True, tokens=30_000)
     r = invoke("cost", "--days", "1")
-    assert "1 agent calls" in r.output and "$0.30" in r.output and "$9.00" not in r.output
+    assert "1 agent calls" in r.output and "30,000 tokens" in r.output and "900,000" not in r.output
+
+
+def _capture_runner(monkeypatch):
+    seen = []
+
+    class Recorder:
+        def __init__(self, count_cache_reads=False):
+            seen.append(count_cache_reads)
+
+    monkeypatch.setattr(cli, "SdkRunner", Recorder)
+    return seen
+
+
+def test_run_builds_the_runner_with_the_cache_read_setting(home, monkeypatch):
+    config.save(config.Config(gitlab_url="https://gl.example.com", limits=config.Limits(count_cache_reads=True)))
+    seen = _capture_runner(monkeypatch)
+    monkeypatch.setattr(cli.credentials, "get_token", lambda url: "t")
+    monkeypatch.setattr(cli, "check_sandbox_support", lambda: None)
+
+    async def no_loop(*a, **k):
+        return None
+    monkeypatch.setattr(cli, "run_loop", no_loop)
+    invoke("run", "--once")
+    assert seen == [True]
+
+
+def test_ui_verify_builds_the_runner_with_the_cache_read_setting(home, monkeypatch):
+    store, item = new_item(home, kind="code_change", category=Category.null_check)
+    config.save(config.Config(gitlab_url="https://gl.example.com", limits=config.Limits(count_cache_reads=True),
+                              projects={1: config.ProjectConfig(local_path="/x")}))
+    seen = _capture_runner(monkeypatch)
+    monkeypatch.setattr(cli, "verify_mr", _fake_verify([], []))
+    invoke("ui-verify", "7")
+    assert seen == [True]
 
 
 # --- skip / reject notices ---

@@ -328,26 +328,26 @@ def test_question_with_empty_reply_escalates(make_orch):
 # --- carry 10: budget ---
 
 def test_daily_budget_pauses(orch):
-    orch.store.add_cost(20.0)
+    orch.store.add_usage(5_000_000)
     orch.run_once()
-    assert orch.store.get_flag("paused") == "limit:usd_per_day"
+    assert orch.store.get_flag("paused") == "limit:tokens_per_day"
     assert orch.runner.calls == [] and orch.item("d1").state == State.TRIAGED
     assert any("paused" in n for n in orch.notes)
 
 
 def test_budget_exhausted_between_agent_calls(make_orch):
-    o = make_orch(runner=FakeRunner(cost=25.0))
+    o = make_orch(runner=FakeRunner(tokens=6_000_000))
     o.run_once()
     assert o.runner.kinds() == ["resolve"]
-    assert o.store.cost_today() == 25.0 and o.store.get_flag("paused") == "limit:usd_per_day"
+    assert o.store.tokens_today() == 6_000_000 and o.store.get_flag("paused") == "limit:tokens_per_day"
     assert o.item("d1").state == State.PLANNED
 
 
 def test_budget_passed_to_agent_and_costs_recorded(orch):
-    orch.store.add_cost(15.0)
+    orch.store.add_usage(4_700_000)
     orch.run_once()
-    assert [c[2].max_budget_usd for c in orch.runner.calls] == [pytest.approx(5.0), pytest.approx(4.9)]
-    assert orch.store.cost_today() == pytest.approx(15.2)
+    assert orch.runner.caps == [300_000, 299_000]  # what is left of the day, below the per-call cap of 600_000
+    assert orch.store.tokens_today() == 4_702_000 and orch.store.cost_today() == pytest.approx(0.2)
 
 
 def test_paused_flag_stops_all_processing(orch):
@@ -481,33 +481,32 @@ def test_timeout_during_implement_charges_budget_and_resets_worktree(make_orch):
     o.run_once()
     item = o.item("d1")
     assert item.state == State.FAILED and o.reasons(item.id)[-1] == "timeout"
-    budget = o.runner.calls[1][2].max_budget_usd
-    assert o.store.cost_today() == pytest.approx(0.1 + budget)  # resolve cost + the whole implement budget
+    assert o.store.tokens_today() == 1000  # the resolve call; the timed-out implement had streamed nothing
     assert o.wt_head() == o.base and (o.wt / "calc.py").read_text() == ORIGINAL
 
 
-def test_raising_resolve_charges_budget(make_orch):
-    o = make_orch(runner=FakeRunner(fail=("resolve",)), limits=Limits(usd_per_day=50.0))
+def test_raising_resolve_before_any_output_is_charged_nothing(make_orch):
+    o = make_orch(runner=FakeRunner(fail=("resolve",)))
     o.run_once()
-    assert o.store.cost_today() == pytest.approx(5.0)  # the per-call cap, not the whole day
+    assert o.store.tokens_today() == 0 and o.store.cost_today() == 0
     assert o.item("d1").attempts == 1 and o.item("d1").state == State.TRIAGED
     err = o.audit("error")[-1]
     assert err["item"] == o.item("d1").id and "RuntimeError: resolve crashed" in err["error"]
 
 
 def test_agent_error_retries_then_fails(make_orch):
-    o = make_orch(runner=FakeRunner(fail=("implement",)))
+    o = make_orch(runner=FakeRunner(fail=("implement",), fail_tokens=500))
     charged = []
     for _ in range(o.cfg.policy.max_retries + 1):
-        o.store.conn.execute("DELETE FROM cost")  # a new day each pass, so the budget allows another call
+        o.store.conn.execute("DELETE FROM usage")  # a new day each pass, so the budget allows another call
         o.store.conn.execute("DELETE FROM flags")
         o.run_once()
-        charged.append(o.store.cost_today())
+        charged.append(o.store.tokens_today())
         assert o.wt_head() == o.base and (o.wt / "calc.py").read_text() == ORIGINAL
     item = o.item("d1")
     assert item.state == State.FAILED and o.reasons(item.id)[-1] == "agent error: RuntimeError"
     assert o.runner.kinds().count("implement") == o.cfg.policy.max_retries + 1
-    assert charged[0] == pytest.approx(0.1 + 5.0) and all(c > 0 for c in charged)
+    assert charged[0] == 1000 + 500 and all(c > 0 for c in charged)  # resolve + what the failed implement streamed
     assert any("agent error" in n for n in o.notes)
 
 
@@ -579,10 +578,16 @@ def test_deliver_notifies_on_triaged_and_skipped(orch, monkeypatch, to):
 
 # --- I2 / I2b ---
 
-def test_budget_per_call_is_capped(make_orch):
-    o = make_orch(limits=Limits(usd_per_day=100.0, usd_per_call=3.0))
+def test_the_budget_is_the_per_call_cap_when_plenty_is_left(make_orch):
+    o = make_orch(limits=Limits(tokens_per_day=1_000_000, tokens_per_call=30_000))
     o.run_once()
-    assert [c[2].max_budget_usd for c in o.runner.calls] == [pytest.approx(3.0), pytest.approx(3.0)]
+    assert o.runner.caps == [30_000, 30_000]
+
+
+def test_the_budget_shrinks_to_what_is_left_today(make_orch):
+    o = make_orch(limits=Limits(tokens_per_day=10_000, tokens_per_call=30_000))
+    o.run_once()
+    assert o.runner.caps == [10_000, 9_000]  # the first call used 1000
 
 
 def test_pause_during_a_pass_stops_the_next_item(make_orch):
@@ -591,8 +596,8 @@ def test_pause_during_a_pass_stops_the_next_item(make_orch):
     o = make_orch(data=data, runner=FakeRunner(edits=[write_none_fix, add_sub]))
     real = o.runner.run
 
-    async def pausing_run(prompt, options):
-        out = await real(prompt, options)
+    async def pausing_run(prompt, options, max_tokens=None, meter=None):
+        out = await real(prompt, options, max_tokens, meter)
         if options.agents:  # the first implementation finishes, then the user pauses (another process)
             o.store.set_flag("paused", "user")
         return out
@@ -864,11 +869,40 @@ def test_every_agent_call_is_recorded_with_role_model_and_cost(make_orch):
     assert [c[2].model for c in o.runner.calls if c[0] in ("resolve", "implement")] == ["planner", "cheap"]
 
 
-def test_a_failed_agent_call_is_recorded_as_charged_in_full(make_orch):
+def test_a_failed_agent_call_before_any_output_is_recorded_as_free(make_orch):
     o = make_orch(runner=FakeRunner(fail=("resolve",)))
     o.run_once()
     [row] = o.store.calls_since(0)
-    assert row["role"] == "plan" and row["ok"] is False and row["usd"] == pytest.approx(o.cfg.limits.usd_per_call)
+    assert row["role"] == "plan" and row["ok"] is False and row["usd"] == 0 and row["tokens"] == 0
+
+
+def test_a_call_that_fails_after_streaming_is_charged_what_was_streamed(make_orch):
+    o = make_orch(runner=FakeRunner(fail=("resolve",), fail_tokens=777))
+    o.run_once()
+    [row] = o.store.calls_since(0)
+    assert row["ok"] is False and row["tokens"] == 777 and o.store.tokens_today() == 777
+
+
+def test_each_call_is_charged_its_tokens_and_logged(make_orch):
+    o = make_orch(runner=FakeRunner(tokens=1234))
+    o.run_once()
+    assert o.store.tokens_today() == 2468
+    assert [r["tokens"] for r in o.store.calls_since(0)] == [1234, 1234]
+    assert all(r["usd"] == pytest.approx(0.1) for r in o.store.calls_since(0))
+
+
+def test_a_capped_call_is_logged_as_not_ok(make_orch):
+    from mr_agent.agents.runner import Spend
+    o = make_orch()
+    real = o.runner.run
+
+    async def capped(prompt, options, max_tokens=None, meter=None):
+        await real(prompt, options, max_tokens, meter)
+        return None, Spend(tokens=5, capped=True)
+    o.runner.run = capped
+    o.run_once()
+    [row] = o.store.calls_since(0)
+    assert row["ok"] is False and row["tokens"] == 5
 
 
 # --- trust evidence source ---
