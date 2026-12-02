@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>mr-agent Mac app mockup</title>
+<style>
+:root{--bg:#f5f5f7;--card:#fff;--ink:#1d1d1f;--mut:#6e6e73;--line:#e3e3e8;--acc:#0a84ff;--ok:#30a14e;--bad:#d93025;--warn:#b26a00;--code:#f0f0f3}
+@media(prefers-color-scheme:dark){:root{--bg:#1c1c1e;--card:#2c2c2e;--ink:#f5f5f7;--mut:#98989d;--line:#3a3a3c;--acc:#0a84ff;--ok:#5ac777;--bad:#ff6961;--warn:#ffb340;--code:#232325}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 -apple-system,system-ui,sans-serif;padding:16px}
+h2{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--mut);margin:18px 0 8px}
+.bar{display:flex;justify-content:flex-end;gap:14px;background:#000a;color:#fff;padding:4px 14px;border-radius:8px;font-size:13px;max-width:900px}
+.bar b{background:var(--bad);border-radius:9px;padding:0 6px;font-size:11px}
+.pop{width:340px;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 8px 30px #0003;overflow:hidden;margin-left:auto;max-width:100%}
+.pop .row{padding:9px 12px;border-bottom:1px solid var(--line);cursor:pointer;font-size:13px}.pop .row:hover{background:var(--code)}
+.win{max-width:900px;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 8px 30px #0002;display:grid;grid-template-columns:270px 1fr;min-height:560px;overflow:hidden}
+.side{border-right:1px solid var(--line);background:var(--bg);display:flex;flex-direction:column}
+.side .top{padding:10px 12px;display:flex;justify-content:space-between;align-items:center;font-weight:600}
+.item{padding:9px 12px;border-top:1px solid var(--line);cursor:pointer;display:flex;gap:8px;align-items:flex-start}
+.item.sel{background:var(--acc);color:#fff}.item.sel .mut{color:#ffffffcc}.item .t{flex:1;min-width:0}
+.item .mut,.mut{color:var(--mut);font-size:12px}
+.tag{display:inline-block;font-size:11px;padding:1px 6px;border-radius:6px;background:var(--code);color:var(--mut)}
+.tag.ui{background:#0a84ff22;color:var(--acc)}.tag.esc{background:#d9302522;color:var(--bad)}
+.main{padding:16px 20px;overflow:auto;max-height:640px}.main h1{font-size:18px;margin:0 0 2px}
+.sec{margin-top:14px}.sec h3{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--mut);margin:0 0 4px}
+.quote{border-left:3px solid var(--line);padding:2px 10px;color:var(--ink)}
+pre{background:var(--code);border-radius:8px;padding:8px 10px;overflow:auto;font:12px/1.4 ui-monospace,Menlo,monospace;margin:0;max-height:170px}
+.add{color:var(--ok)}.del{color:var(--bad)}
+.shots{display:flex;gap:10px;flex-wrap:wrap}.shot{width:96px;height:190px;border-radius:14px;border:1px solid var(--line);background:linear-gradient(160deg,#cfe3ff,#f2f7ff);display:flex;align-items:flex-end;justify-content:center;font-size:11px;color:#345;padding:6px;text-align:center}
+.shot.a{background:linear-gradient(160deg,#d7f3dc,#f3fbf4)}
+.actions{position:sticky;bottom:0;background:var(--card);border-top:1px solid var(--line);margin:18px -20px -16px;padding:12px 20px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;padding:6px 12px;cursor:pointer}
+button.p{background:var(--ok);border-color:var(--ok);color:#fff}button.d{color:var(--bad)}button:disabled{opacity:.4;cursor:default}
+textarea,input{font:inherit;width:100%;background:var(--code);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px 8px}
+.cmd{display:flex;gap:6px;padding:8px 12px;border-top:1px solid var(--line);margin-top:auto}.cmd input{font-family:ui-monospace,Menlo,monospace;font-size:12px}
+.log{font:12px ui-monospace,Menlo,monospace;color:var(--mut);padding:6px 12px;max-height:110px;overflow:auto;border-top:1px solid var(--line);white-space:pre-wrap}
+.banner{background:#ffb34022;color:var(--warn);padding:6px 12px;border-radius:8px;margin-bottom:10px;display:none}
+.empty{color:var(--mut);padding:40px;text-align:center}
+</style></head><body>
+<div class="bar"><span>🗂 mr-agent <b id="cnt">3</b></span><span>Wi-Fi</span><span>10:42</span></div>
+<h2>1. Menu bar (bấm vào icon)</h2>
+<div class="pop" id="pop"></div>
+<h2>2. Cửa sổ review — thử bấm thật: chọn item, Approve / Reject / Skip / ui-verify, hoặc gõ lệnh ở ô dưới trái</h2>
+<div class="win">
+ <div class="side"><div class="top"><span>Đang chờ bạn</span><button onclick="refresh()">↻</button></div><div id="list"></div>
+  <div style="flex:1"></div>
+  <div class="log" id="log">$ mr-agent queue --json</div>
+  <div class="cmd"><input id="cmd" placeholder="approve 29 | reject 31 lý do | skip 33 | ui-verify 29 | help"><button onclick="runCmd()">Chạy</button></div>
+ </div>
+ <div class="main" id="main"></div>
+</div>
+<p class="mut" style="max-width:900px">Mockup tĩnh với dữ liệu giả. App thật: mỗi nút/lệnh gọi <code>mr-agent approve|reject|skip|ui-verify</code>, hiện đúng output và exit code, không đụng database.</p>
+<script>
+let items=[
+{id:29,mr:552,state:"AWAITING_APPROVAL",cat:"code",ui:true,reason:"UI change, cần duyệt",author:"an.nguyen",comment:"Nút “Xem thêm” bị cắt chữ trên iPhone SE, nên cho xuống dòng hoặc rút gọn.",plan:"Đổi lineLimit(1) → lineLimit(2) và thêm minimumScaleFactor(0.9) ở HomeBannerCell.",checks:"build ✓  swiftlint ✓  unit tests ✓ (128)",diff:["--- a/HomeBannerCell.swift","+++ b/HomeBannerCell.swift","@@ -41,3 +41,4 @@","-    title.lineLimit(1)","+    title.lineLimit(2)","+    title.minimumScaleFactor(0.9)"],reply:"Đã cho tiêu đề xuống 2 dòng và co chữ nhẹ để không bị cắt trên SE.",ev:["iPhone SE","iPhone 15"]},
+{id:31,mr:552,state:"AWAITING_APPROVAL",cat:"reply",ui:false,reason:"Chỉ trả lời, không đổi code",author:"minh.tran",comment:"Tại sao dùng Task thay vì Combine ở đây?",plan:"Chỉ trả lời, không sửa code.",checks:"—",diff:[],reply:"Màn này chỉ cần một lần gọi async nên dùng Task cho gọn; Combine thêm phần subscribe không cần thiết.",ev:[]},
+{id:33,mr:547,state:"ESCALATED",cat:"code",ui:false,reason:"Vượt policy: sửa >5 file",author:"an.nguyen",comment:"Tách PlayerViewModel thành 3 phần giúp mình.",plan:"Cần sửa 9 file, vượt giới hạn tự động.",checks:"không chạy",diff:[],reply:"",ev:[]}];
+let sel=29,busy=false;
+const $=s=>document.querySelector(s);
+function render(){
+ $("#cnt").textContent=items.length;
+ $("#pop").innerHTML=items.map(i=>`<div class="row" onclick="pick(${i.id})"><b>!${i.mr}</b> · ${i.cat}${i.ui?' · <span class="tag ui">UI</span>':''}<div class="mut">${i.reason}</div></div>`).join("")+
+  `<div class="row mut">Mở cửa sổ review · Refresh · Thoát</div>`;
+ $("#list").innerHTML=items.length?items.map(i=>`<div class="item ${i.id==sel?'sel':''}" onclick="pick(${i.id})"><div class="t"><b>!${i.mr}</b> #${i.id} <span class="tag ${i.state=='ESCALATED'?'esc':''}">${i.state=='ESCALATED'?'cần bạn':'chờ duyệt'}</span> ${i.ui?'<span class="tag ui">UI</span>':''}<div class="mut">${i.reason}</div></div></div>`).join(""):'<div class="empty">Không còn gì chờ 🎉</div>';
+ const i=items.find(x=>x.id==sel);
+ if(!i){$("#main").innerHTML='<div class="empty">Chọn một item bên trái</div>';return}
+ const esc=i.state=="ESCALATED";
+ $("#main").innerHTML=`<div class="banner" id="ban"></div>
+ <h1>!${i.mr} · item ${i.id}</h1><div class="mut">${i.author} · ${i.cat} · ${i.state}</div>
+ <div class="sec"><h3>Comment của reviewer (không tin cậy, chỉ hiển thị chữ)</h3><div class="quote">${i.comment}</div></div>
+ <div class="sec"><h3>Plan</h3>${i.plan}</div>
+ <div class="sec"><h3>Checks</h3>${i.checks}</div>
+ ${i.diff.length?`<div class="sec"><h3>Diff</h3><pre>${i.diff.map(l=>`<span class="${l[0]=='+'?'add':l[0]=='-'?'del':''}">${l.replace(/</g,'&lt;')}</span>`).join("\n")}</pre></div>`:''}
+ ${i.ev.length?`<div class="sec"><h3>UI evidence</h3><div class="shots">${i.ev.map((e,k)=>`<div class="shot ${k?'a':''}">${e}<br>(ảnh chụp)</div>`).join("")}</div></div>`:''}
+ ${i.reply?`<div class="sec"><h3>Reply sẽ đăng (sửa được)</h3><textarea id="rep" rows="3">${i.reply}</textarea></div>`:''}
+ <div class="actions">
+  <button class="p" ${esc?'disabled':''} onclick="act('approve',${i.id})">✓ Approve</button>
+  <button class="d" onclick="act('reject',${i.id})">✕ Reject…</button>
+  <button onclick="act('skip',${i.id})">Skip</button>
+  <button ${i.cat=='reply'?'disabled':''} onclick="act('ui-verify',${i.id})">▶ ui-verify</button>
+  <button onclick="act('retry',${i.id})">↻ Retry</button>
+  <span class="mut" id="busy"></span></div>`;
+}
+function log(t){const l=$("#log");l.textContent+="\n"+t;l.scrollTop=l.scrollHeight}
+function pick(id){sel=id;render();log("$ mr-agent show "+id+" --json")}
+function refresh(){log("$ mr-agent queue --json");banner("Đã refresh (mockup)")}
+function banner(t){const b=$("#ban");if(b){b.style.display="block";b.textContent=t}}
+function act(c,id,note){
+ if(busy)return;busy=true;
+ const argv=c=="reject"||c=="skip"?`${c} ${id}${note?` --note "${note}"`:''}`:`${c} ${id}`;
+ if(c=="reject"&&note===undefined){note=prompt("Lý do reject (tùy chọn)")||"";return busy=false,act(c,id,note)}
+ log("$ mr-agent "+argv);$("#busy")&&($("#busy").textContent="đang chạy…");
+ setTimeout(()=>{busy=false;
+  if(["approve","reject","skip"].includes(c)){items=items.filter(x=>x.id!=id);sel=items[0]?.id;log("✓ "+c+" item "+id+" (exit 0)");}
+  else if(c=="ui-verify"){log("✓ ui-verify xong: evidence mới (iPhone SE, iPhone 15)")}
+  else{log("✓ retry xếp lại item "+id)}
+  render();},500);
+}
+function runCmd(){
+ const v=$("#cmd").value.trim();$("#cmd").value="";if(!v)return;
+ const [c,idr,...rest]=v.split(/\s+/);const id=+idr;
+ if(c=="help"){log("Lệnh: approve ID | reject ID [lý do] | skip ID [lý do] | ui-verify ID | retry ID");return}
+ if(!items.find(x=>x.id==id)){log("✗ không có item "+idr+" trong hàng chờ");return}
+ if(!["approve","reject","skip","ui-verify","retry"].includes(c)){log("✗ lệnh lạ: "+c);return}
+ act(c,id,rest.join(" "));
+}
+$("#cmd").addEventListener("keydown",e=>{if(e.key=="Enter")runCmd()});
+render();
+</script></body></html>
