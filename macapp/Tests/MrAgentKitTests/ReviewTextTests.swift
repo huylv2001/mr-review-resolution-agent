@@ -29,4 +29,13 @@ import Testing
     @Test func textThatIsNotMarkdownStillShows() {
         #expect(String(ReviewText.inline("a * b _ c").characters).contains("a"))
     }
+
+    @Test func splitsFencedCodeFromProseKeepingLineBreaks() {
+        let raw = "Suggestion:\n```suggestion:-0+0\nlet a = 1\n    let b = 2\n```\nThanks"
+        #expect(ReviewText.blocks(raw) == [.text("Suggestion:"), .code(lang: "suggestion:-0+0", body: "let a = 1\n    let b = 2"), .text("Thanks")])
+    }
+
+    @Test func anUnclosedFenceRunsToTheEnd() {
+        #expect(ReviewText.blocks("```swift\nx") == [.code(lang: "swift", body: "x")])
+    }
 }

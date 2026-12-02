@@ -54,3 +54,47 @@ struct DiffView: View {
         .background(tint.opacity(0.18))
     }
 }
+
+
+/// A fenced code block from a reviewer's comment. A GitLab `suggestion` block is drawn like a diff addition
+/// (green rows, "+" gutter); any other block is plain monospaced code. Long lines scroll sideways inside the card.
+struct CommentCodeBlock: View {
+    let lang: String
+    let code: String
+
+    private var isSuggestion: Bool { lang.hasPrefix("suggestion") }
+    private var lines: [String] { code.components(separatedBy: "\n") }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(isSuggestion ? "Suggested change" : (lang.isEmpty ? "Code" : lang)).font(.system(size: 12, weight: .semibold))
+                Spacer()
+                if isSuggestion { Text("+\(lines.count)").foregroundStyle(.green).font(.system(size: 12, weight: .semibold)) }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 7)
+            .background(Color.gray.opacity(0.22))
+            ScrollView(.horizontal) {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(lines.enumerated()), id: \.offset) { i, text in
+                        HStack(alignment: .top, spacing: 0) {
+                            if isSuggestion {
+                                Text("+").frame(width: 22).foregroundStyle(.green)
+                            }
+                            Text(verbatim: text.isEmpty ? " " : text).textSelection(.enabled).fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 0)
+                        }
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .padding(.vertical, 1.5).padding(.leading, isSuggestion ? 0 : 10).padding(.trailing, 10)
+                        .background(isSuggestion ? Color.green.opacity(0.18) : Color.clear)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .clipShape(.rect(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.gray.opacity(0.35)))
+    }
+}

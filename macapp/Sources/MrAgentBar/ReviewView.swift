@@ -123,7 +123,12 @@ struct DetailView: View {
         let parts = ReviewText.split(c.text)
         return Card(title: "What the reviewer asked") {
             if let tag = parts.tag { Chip(text: tag, color: .orange) }
-            Text(ReviewText.inline(parts.body)).lineSpacing(3).textSelection(.enabled)
+            ForEach(Array(ReviewText.blocks(parts.body).enumerated()), id: \.offset) { _, block in
+                switch block {
+                case .text(let t): Text(ReviewText.inline(t)).lineSpacing(3).textSelection(.enabled)
+                case .code(let lang, let body): CommentCodeBlock(lang: lang, code: body)
+                }
+            }
             if !detail.violations.isEmpty {
                 ForEach(detail.violations, id: \.self) { Text(verbatim: "⚠ \($0)").foregroundStyle(.red).font(.callout) }
             }

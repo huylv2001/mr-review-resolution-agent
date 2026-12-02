@@ -27,4 +27,38 @@ public enum ReviewText {
         for run in a.runs where run.link != nil { a[run.range].link = nil }
         return a
     }
+
+    public enum Block: Equatable, Sendable {
+        case text(String)
+        /// A fenced code block. `lang` is the info string after the opening fence (e.g. "swift", "suggestion:-0+0").
+        case code(lang: String, body: String)
+    }
+
+    /// Splits a comment into prose and ``` fenced code blocks, so code keeps its line breaks and indentation.
+    /// An unclosed fence runs to the end of the text.
+    public static func blocks(_ raw: String) -> [Block] {
+        var out: [Block] = []
+        var prose: [String] = []
+        var code: [String] = []
+        var lang: String?
+        func flushProse() {
+            let t = prose.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !t.isEmpty { out.append(.text(t)) }
+            prose = []
+        }
+        for line in raw.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if let l = lang {
+                if t.hasPrefix("```") { out.append(.code(lang: l, body: code.joined(separator: "\n"))); code = []; lang = nil }
+                else { code.append(line) }
+            } else if t.hasPrefix("```") {
+                flushProse()
+                lang = String(t.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+            } else {
+                prose.append(line)
+            }
+        }
+        if let l = lang { out.append(.code(lang: l, body: code.joined(separator: "\n"))) } else { flushProse() }
+        return out
+    }
 }
