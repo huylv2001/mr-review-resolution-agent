@@ -124,6 +124,25 @@ def _approved_diff(i: WorkItem) -> str | None:
         return None
 
 
+def _checks_line(r) -> str:
+    """The `show` line about the checks. A check that did not run is never reported as ok."""
+    size = f"{r.lines_changed} lines in {len(r.files_changed)} files"
+    flaky = " (flaky)" if r.flaky else ""
+    if r.checks_run is None:  # an older report, or a reply: nothing is known, keep the old wording
+        return (f"\nChecks: build {'ok' if r.build_ok else 'FAILED'}, tests {'ok' if r.tests_ok else 'FAILED'}"
+                f"{flaky}, {size}")
+    if not r.checks_run:
+        return (f"\nChecks: NOT RUN (no lint, build or test command is configured for this project; "
+                f"nothing verified the change), {size}")
+
+    def status(ran: bool, ok: bool) -> str:
+        return "not run" if not ran else ("ok" if ok else "FAILED")
+
+    build = status("lint" in r.checks_run or "build" in r.checks_run, r.build_ok)
+    tests = status("test" in r.checks_run, r.tests_ok)
+    return f"\nChecks: build {build}, tests {tests}{flaky}, {size}"
+
+
 def _evidence_lines(store: Store, i: WorkItem) -> list[str]:
     """The UI evidence section of `show`: newest results first, older builds marked, image paths listed."""
     rows = store.evidence_for_item(i.id)[:3]
@@ -159,8 +178,7 @@ def show(item_id: int = typer.Argument(..., metavar="ID")) -> None:
         out.append(f"Files: {', '.join(i.plan.files) or '-'}")
     if i.report:
         r = i.report
-        out.append(f"\nChecks: build {'ok' if r.build_ok else 'FAILED'}, tests {'ok' if r.tests_ok else 'FAILED'}"
-                   f"{' (flaky)' if r.flaky else ''}, {r.lines_changed} lines in {len(r.files_changed)} files")
+        out.append(_checks_line(r))
         out.append(f"Reviewer ({r.reviewer_verdict}): {r.reviewer_notes}")
         if r.violations:
             out.append("Violations:\n" + "\n".join(f"  - {v}" for v in r.violations))

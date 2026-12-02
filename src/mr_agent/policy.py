@@ -42,6 +42,9 @@ def decide(plan: Plan, report: ValidationReport, cfg: PolicyConfig, level: int, 
         return out("require_approval", "UI change - needs visual check")
     if plan.category == Category.other:
         return out("require_approval", "category 'other' is never auto-delivered")
+    if plan.kind == "code_change" and cfg.require_checks and report.checks_run == []:
+        return out("require_approval", "no lint/build/test command is configured for this project: "
+                                       "nothing verified the change")
     if level < 2:
         return out("require_approval", f"trust level {level} for {plan.category.value}")
     if plan.kind == "question" and level < 3:

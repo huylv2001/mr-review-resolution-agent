@@ -887,3 +887,24 @@ def test_a_human_approval_is_recorded_as_human(orch):
     item = delivery.approve(orch.store, orch.item("d1"), None, orch.wt)
     assert orch.store.conn.execute("SELECT source FROM trust_evidence WHERE item_id=?",
                                    (item.id,)).fetchone()[0] == "human"
+
+
+# --- which checks ran ---
+
+def test_the_report_records_which_checks_ran(orch):
+    orch.run_once()
+    assert orch.item("d1").report.checks_run == ["test"]  # the harness configures test_cmd only
+
+
+def test_a_project_without_any_check_records_an_empty_list(make_orch):
+    o = make_orch()
+    o.cfg.projects[1].test_cmd = None
+    o.run_once()
+    assert o.item("d1").report.checks_run == []
+
+
+def test_a_reply_only_report_has_no_checks_run(make_orch):
+    plan = dict(CODE_PLAN, kind="question", category="answer_question", draft_reply="Because it is shared.")
+    o = make_orch(runner=FakeRunner(plans=[plan]))
+    o.run_once()
+    assert o.item("d1").report.checks_run is None  # not applicable to a reply

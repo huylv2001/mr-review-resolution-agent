@@ -177,3 +177,13 @@ def test_orchestrator_escalates_when_validation_sandbox_unavailable(orch, monkey
     assert item.state.value == "ESCALATED"
     assert orch.reasons(item.id)[-1].startswith("validation sandbox unavailable")
     assert orch.wt_head() == orch.base
+
+
+# --- which checks are configured ---
+
+def test_configured_checks_lists_only_the_configured_commands_in_order():
+    from mr_agent.config import ProjectConfig
+    assert v.configured_checks(ProjectConfig(local_path="/x")) == []
+    assert v.configured_checks(ProjectConfig(local_path="/x", test_cmd="t")) == ["test"]
+    assert v.configured_checks(ProjectConfig(local_path="/x", test_cmd="t", build_cmd="b", lint_cmd="l")) == [
+        "lint", "build", "test"]

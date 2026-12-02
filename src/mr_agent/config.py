@@ -59,6 +59,7 @@ class PolicyConfig:
     max_lines: int = 200
     max_files: int = 10
     max_retries: int = 2
+    require_checks: bool = True  # a code change is never auto-delivered when no lint/build/test command is configured
     sensitive_globs: list[str] = field(default_factory=lambda: [
         "**/migrations/**", "**/auth/**",
         "**/.gitlab-ci.yml", "**/package.json", "**/*.gradle*", "**/Podfile*", "**/Package.swift",

@@ -120,6 +120,9 @@ class ValidationReport:
     lines_changed: int
     files_changed: list[str]
     violations: list[str]
+    # Which checks actually ran: None = not applicable (a reply) or an older report, [] = applicable but no lint/build/test
+    # command is configured (nothing verified the change), else the names of the checks that ran, e.g. ["lint", "test"].
+    checks_run: list[str] | None = None
 
 
 @dataclass
