@@ -508,3 +508,73 @@ def test_retention_removes_the_platform_directories(env):
     env.run(platform="android")
     removed = forget_mr(env.store, 1, 7, env.home)
     assert removed and not (env.home / "evidence" / str(env.items[0].id)).exists()
+
+
+# --- android ---
+
+from mr_agent.ui_verify.android import AndroidEmulator  # noqa: E402
+from mr_agent.ui_verify.device import DeviceUnavailable  # noqa: E402
+from mr_agent.ui_verify.runner import _default_device  # noqa: E402
+
+
+def test_android_run_uses_the_android_target(env):
+    two_platforms(env)
+    seen = []
+    env.run(platform="android", make_device=lambda pid, plat, target: seen.append((pid, plat, target)) or env.device,
+            sdk_missing=lambda: [])
+    [(pid, plat, target)] = seen
+    assert (pid, plat, target.build_cmd, target.app_id) == (1, "android", "gradle", "vn.x.app")
+    assert env.device.calls[0][0] == "prepare" and env.device.calls[0][2] == "vn.x.app"
+
+
+def test_the_default_device_is_chosen_by_platform():
+    t = PlatformTarget(app_id="a", device="pixel_6", image="system-images;android-35;google_apis;arm64-v8a")
+    assert isinstance(_default_device(1, "android", t), AndroidEmulator)
+    assert not isinstance(_default_device(1, "ios", t), AndroidEmulator)
+
+
+def test_two_platforms_run_one_after_the_other_with_separate_budgets(env):
+    two_platforms(env)
+    env.run(platform="ios")
+    after_ios = env.store.cost_today()
+    env.run(platform="android", sdk_missing=lambda: [])
+    assert env.store.cost_today() == pytest.approx(after_ios + 0.4)  # 2 items x 0.2 each, reservation refunded
+    assert {e.platform for i in env.items for e in env.store.evidence_for_item(i.id)} == {"ios", "android"}
+
+
+@pytest.mark.parametrize("tool", ["adb", "emulator", "avdmanager"])
+def test_a_missing_android_tool_is_unavailable_before_the_build(env, tool):
+    two_platforms(env)
+    out = env.run(platform="android", sdk_missing=lambda: [tool])
+    assert {e.status for e in out} == {"unavailable"} and tool in out[0].summary and env.builds == []
+
+
+def test_a_missing_maestro_is_unavailable_for_android_too(env):
+    two_platforms(env)
+    out = env.run(platform="android", which=lambda n: None if n == "maestro" else "/x", sdk_missing=lambda: [])
+    assert {e.status for e in out} == {"unavailable"} and "maestro" in out[0].summary
+
+
+def test_a_missing_system_image_is_unavailable_with_the_fix(env):
+    two_platforms(env)
+
+    class NoImage:
+        device_id = "emulator-5580"
+
+        def prepare(self, artifact, app_id):
+            raise DeviceUnavailable('the system image is not installed; run: sdkmanager "system-images;android-35"')
+
+        def close(self):
+            pass
+
+    out = env.run(platform="android", make_device=lambda *a: NoImage(), sdk_missing=lambda: [])
+    assert {e.status for e in out} == {"unavailable"} and 'sdkmanager "system-images;android-35"' in out[0].summary
+
+
+def test_an_unconfigured_platform_returns_nothing(env):
+    assert env.run(platform="android") == []
+
+
+def test_the_flat_ios_config_works_unchanged(env):
+    out = env.run()
+    assert [e.status for e in out] == ["ok", "ok"] and {e.platform for e in out} == {"ios"}

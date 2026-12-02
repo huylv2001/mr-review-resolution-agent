@@ -14,7 +14,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from mr_agent.ui_verify.device import DeviceError
+from mr_agent.ui_verify.device import DeviceError, DeviceUnavailable
 
 PORTS = range(5580, 5681, 2)
 _IMAGE = re.compile(r"^system-images;(android-[\w.]+);([\w-]+);([\w-]+)$")
@@ -33,6 +33,14 @@ def image_dir(sdk: Path, image: str) -> Path:
     if not m:
         raise DeviceError(f"android image {image!r} is not a system-images;android-<api>;<variant>;<abi> package id")
     return Path(sdk) / "system-images" / m.group(1) / m.group(2) / m.group(3)
+
+
+def missing_sdk_tools(sdk: Path | None = None) -> list[str]:
+    """The SDK tools the driver needs that are not there (`adb`, `emulator`, `avdmanager`)."""
+    sdk = Path(sdk) if sdk else sdk_root()
+    needed = {"adb": sdk / "platform-tools" / "adb", "emulator": sdk / "emulator" / "emulator",
+              "avdmanager": sdk / "cmdline-tools" / "latest" / "bin" / "avdmanager"}
+    return [name for name, path in needed.items() if not path.exists()]
 
 
 def avd_name(project_id: int) -> str:
@@ -110,7 +118,7 @@ class AndroidEmulator:
 
     def prepare(self, artifact: Path, app_id: str) -> None:
         if not image_dir(self._sdk, self._image).is_dir():
-            raise DeviceError(f'the system image is not installed; run: sdkmanager "{self._image}"')
+            raise DeviceUnavailable(f'the system image is not installed; run: sdkmanager "{self._image}"')
         emulator = str(self._sdk / "emulator" / "emulator")
         if self._name not in self._run([emulator, "-list-avds"]).split():
             self._run([str(self._sdk / "cmdline-tools" / "latest" / "bin" / "avdmanager"), "create", "avd",
