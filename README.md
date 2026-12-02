@@ -232,7 +232,7 @@ the installed skill points at it. `mr-agent run` (the poller) and anything that 
 
 ## Keeping costs down
 
-Budgets are counted in **tokens** (input + output + cache creation; cache reads are free unless you set
+Budgets are counted in **tokens** (input + output + cache creation; cache reads are not counted unless you set
 `limits.count_cache_reads = true`), not dollars: a subscription has no per-call price, and tokens are what you can
 actually cap. Dollars appear only as an estimate next to the tokens.
 
@@ -346,8 +346,9 @@ start and stops it at the end. Your own emulators and physical devices are never
 `build_cmd` runs in a detached copy of the commit (never in your MR worktree; `app_path` is looked up inside that copy and may not point outside it, so copy the `.app` there) with `MR_AGENT_SHA`, `MR_AGENT_DEVICE` and
 `MR_AGENT_BUILD_DIR` (a persistent per-project cache, so later builds are incremental). Only the build is sandboxed
 (no outbound network except localhost, no Keychain, writes only to the copy, temp dirs, caches and the build cache), so
-dependencies must already be cached. `max_tokens` is the total token budget of one run (one Android screen took about $0.18 in the spike; raise it for MRs
-with several UI items). The whole `max_tokens` is reserved when the agent session starts and the unused part is refunded when it ends normally, so a failed, timed-out or killed run is charged all of it.
+dependencies must already be cached. `max_tokens` is the total token budget of one run (one Android screen took about 25 000 tokens in the spike; raise it
+for MRs with several UI items). A call is stopped shortly after it reaches its cap, so the final count can exceed it by a
+message or so. The whole `max_tokens` is reserved when the agent session starts and the unused part is refunded when it ends normally, so a failed, timed-out or killed run is charged all of it.
 
 Evidence lives in `~/.config/mr-agent/evidence/<item>/<commit>/<platform>/` (mode `0700`). It is deleted when the MR is merged or
 closed, 14 days after the item ends, or at once with `mr-agent ui-verify --purge`.

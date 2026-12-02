@@ -58,10 +58,12 @@ class SdkRunner:
         scope = anyio.CancelScope()
         meter = meter if meter is not None else Meter()
 
+        capped = [False]
+
         async def guarded() -> tuple[dict | None, Spend]:
             with scope:
-                return await self._query(prompt, options, max_tokens, meter)
-            return None, Spend(tokens=meter.tokens)  # only reached when the scope was cancelled
+                return await self._query(prompt, options, max_tokens, meter, scope, capped)
+            return None, Spend(tokens=meter.tokens, capped=capped[0])  # only reached when the scope was cancelled
 
         task = asyncio.ensure_future(guarded())
         try:
@@ -72,22 +74,29 @@ class SdkRunner:
             raise
 
     async def _query(self, prompt: str, options: ClaudeAgentOptions, max_tokens: int | None,
-                     meter: Meter) -> tuple[dict | None, Spend]:
+                     meter: Meter, scope: anyio.CancelScope, capped: list[bool]) -> tuple[dict | None, Spend]:
         result: ResultMessage | None = None
         seen: dict[str, int] = {}  # one API message arrives once per content block: keep the latest usage per id
         async with contextlib.aclosing(query(prompt=prompt, options=options)) as messages:
             async for message in messages:
+                if capped[0]:
+                    await anyio.sleep(0)  # a source with no checkpoint of its own: deliver the cancellation here
                 if isinstance(message, AssistantMessage):
                     key = message.message_id or message.uuid or f"anon-{len(seen)}"
                     seen[key] = count_tokens(message.usage, self.count_cache_reads)
                     meter.tokens = sum(seen.values())
                     if max_tokens is not None and meter.tokens > max_tokens:
-                        return None, Spend(tokens=meter.tokens, capped=True)  # closing the generator stops the CLI
+                        # Stop through the same cancel-scope path as a thread timeout: the cancellation travels through
+                        # every generator of the SDK, so the CLI child is shut down before run() returns (a plain
+                        # return would leave the inner generator to be finalised later, with the child still alive).
+                        capped[0] = True
+                        scope.cancel()
+                        continue  # the next read delivers the cancellation inside the SDK's generators
                 elif isinstance(message, ResultMessage):
                     result = message
         if result is None:
             return None, Spend(tokens=meter.tokens)
-        spend = Spend(tokens=count_tokens(result.usage, self.count_cache_reads) or meter.tokens,
+        spend = Spend(tokens=max(count_tokens(result.usage, self.count_cache_reads), meter.tokens),
                       usd=result.total_cost_usd or 0.0)
         meter.tokens = max(meter.tokens, spend.tokens)
         out: Any = result.structured_output

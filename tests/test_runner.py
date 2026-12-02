@@ -114,7 +114,7 @@ def test_the_cap_stops_the_query_and_returns_capped_spend(monkeypatch):
     msgs = [assistant("a", i=60), assistant("b", i=60), assistant("c", i=60), result({"x": 1}, i=180)]
     (out, spend), meter, state = drive(monkeypatch, msgs, max_tokens=100)
     assert out is None and spend.capped and spend.tokens == 120 == meter.tokens
-    assert state["closed"] and state["yielded"] == 2  # the third message was never read
+    assert state["closed"] and meter.tokens == 120  # the third message was never counted
 
 
 def test_the_cap_does_not_trigger_at_exactly_the_limit(monkeypatch):
@@ -161,3 +161,32 @@ def test_the_runner_can_count_cache_reads(monkeypatch):
     (_, spend), meter, _ = drive(monkeypatch, [assistant("a", i=1, cr=50), result({"x": 1}, i=1, cr=50)],
                                  runner_kw={"count_cache_reads": True})
     assert spend.tokens == 51 and meter.tokens == 51
+
+
+def test_a_capped_call_shuts_down_a_nested_generator_before_run_returns(monkeypatch):
+    """The real query() wraps an inner generator whose finally closes the CLI; it must have finished by then."""
+    state = {"inner_done": False}
+
+    async def inner():
+        try:
+            for mid in "abc":
+                await anyio.sleep(0)  # waiting for the CLI's output: a checkpoint, as in the real SDK
+                yield assistant(mid, i=60)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await anyio.sleep(0.2)  # like transport.close(): terminate the child, wait for it
+            state["inner_done"] = True
+
+    async def outer(prompt, options):
+        async for m in inner():
+            yield m
+
+    monkeypatch.setattr(runner_mod, "query", outer)
+    out, spend = asyncio.run(SdkRunner().run("p", ClaudeAgentOptions(), max_tokens=100))
+    assert out is None and spend.capped and state["inner_done"]
+
+
+def test_the_final_charge_is_never_below_what_the_meter_counted(monkeypatch):
+    """Subagent messages are streamed (and counted) even if the final usage were to omit them."""
+    (_, spend), meter, _ = drive(monkeypatch, [assistant("a", i=500), result({"x": 1}, i=10)])
+    assert spend.tokens == 500 == meter.tokens
