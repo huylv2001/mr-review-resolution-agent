@@ -64,3 +64,20 @@ def test_start_refuses_when_running_and_otherwise_spawns_detached(home, monkeypa
     assert agent_proc.start(home, is_agent=lambda pid: False) == 777
     assert calls["argv"][-2:] == ["mr_agent", "run"] and calls["kw"]["start_new_session"] is True
     assert (home / "agent.log").exists() and agent_proc.pid_path(home).read_text().strip() == "777"
+
+
+@pytest.mark.parametrize("cmd,expected", [
+    ("/opt/homebrew/Cellar/python/bin/python3 -m mr_agent run", True),
+    ("/x/.venv/bin/python /x/.venv/bin/mr-agent run", True),
+    ("/opt/homebrew/bin/mr-agent run", True),
+    ("python -m mr_agent run --fake f --remote r", True),
+    ("python -m mr_agent run --once", False),           # a one-off pass is not the background agent
+    ("/opt/homebrew/bin/mr-agent ui-verify 552", False),
+    ("/opt/homebrew/bin/mr-agent queue", False),
+    ("tail -f /Users/x/.config/mr-agent/agent.log", False),
+    ("vim /Users/x/.config/mr-agent", False),
+    ("sqlite3 /Users/x/.config/mr-agent/state.db", False),
+    ("", False),
+])
+def test_only_the_background_run_command_counts_as_the_agent(cmd, expected):
+    assert agent_proc.is_agent_command(cmd) is expected

@@ -28,5 +28,16 @@ public func parseCommand(_ line: String) -> ParsedCommand? {
     var words = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true).map(String.init)
     if words.first == "mr-agent" { words.removeFirst() }
     guard words.count >= 2, let kind = CommandKind(rawValue: words[0].lowercased()), let id = Int(words[1]), id > 0 else { return nil }
-    return ParsedCommand(kind: kind, id: id, text: words.count > 2 ? words[2].trimmingCharacters(in: .whitespaces) : "")
+    var text = words.count > 2 ? words[2].trimmingCharacters(in: .whitespaces) : ""
+    switch kind {
+    case .approve, .implement, .uiVerify:
+        if !text.isEmpty { return nil }   // never act on part of what was typed (`approve 12 13`, `approve 29 --reply-file f`)
+    case .reject, .skip:
+        if text.hasPrefix("--note") {     // the Commands-tab form: reject 31 --note "reason"
+            text = String(text.dropFirst("--note".count)).trimmingCharacters(in: .whitespaces)
+            if text.count >= 2, text.hasPrefix("\""), text.hasSuffix("\"") { text = String(text.dropFirst().dropLast()) }
+        }
+    case .retry: break
+    }
+    return ParsedCommand(kind: kind, id: id, text: text)
 }

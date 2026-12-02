@@ -8,6 +8,7 @@ struct SetupView: View {
     @State private var newId = ""
     @State private var newPath = ""
     @State private var adding = false
+    @State private var cliDraft = ""
 
     var body: some View {
         let setup = state.setup
@@ -61,7 +62,10 @@ struct SetupView: View {
 
                 GroupBox("This app") {
                     Form {
-                        TextField("mr-agent path (blank = auto)", text: $state.cliPath)
+                        HStack {
+                            TextField("mr-agent path (blank = auto)", text: $cliDraft).onSubmit { state.setCLIPath(cliDraft) }
+                            Button("Apply") { state.setCLIPath(cliDraft) }.disabled(cliDraft == state.cliPath)
+                        }
                         Picker("Refresh every", selection: $state.refreshSeconds) {
                             Text("15 seconds").tag(15); Text("30 seconds").tag(30); Text("1 minute").tag(60); Text("5 minutes").tag(300)
                         }
@@ -75,7 +79,7 @@ struct SetupView: View {
             }
             .padding(20)
         }
-        .task { await state.setup.load(); await state.setup.test() }
+        .task { cliDraft = state.cliPath; await state.setup.load(); await state.setup.test() }
         .sheet(isPresented: $confirming) {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Save these changes?").font(.headline)

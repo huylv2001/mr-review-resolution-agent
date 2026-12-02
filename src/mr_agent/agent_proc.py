@@ -36,6 +36,25 @@ def clear_pid(home: Path, pid: int | None = None) -> None:
         pass
 
 
+def is_agent_command(cmd: str) -> bool:
+    """True only for the long-running `mr-agent run` (not `run --once`, other subcommands, or a tool that merely has
+    mr-agent in a path such as `tail -f ~/.config/mr-agent/agent.log`)."""
+    tokens = cmd.split()
+    base = [os.path.basename(t) for t in tokens]
+    if not tokens:
+        return False
+    if base[0].startswith("python") and "-m" in tokens and tokens.index("-m") + 1 < len(tokens) \
+            and tokens[tokens.index("-m") + 1] == "mr_agent":
+        args = tokens[tokens.index("-m") + 2:]
+    elif base[0] == "mr-agent":
+        args = tokens[1:]
+    elif base[0].startswith("python") and len(tokens) > 1 and base[1] == "mr-agent":
+        args = tokens[2:]
+    else:
+        return False
+    return bool(args) and args[0] == "run" and "--once" not in args
+
+
 def is_mr_agent(pid: int) -> bool:
     try:
         os.kill(pid, 0)
@@ -47,7 +66,7 @@ def is_mr_agent(pid: int) -> bool:
         cmd = subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True, timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
         return False
-    return "mr-agent" in cmd or "mr_agent" in cmd
+    return is_agent_command(cmd.strip())
 
 
 def read_agent(home: Path, is_agent: Callable[[int], bool] | None = None) -> int | None:

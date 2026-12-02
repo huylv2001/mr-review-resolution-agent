@@ -13,6 +13,7 @@ final class FakeRunner: CommandRunner, @unchecked Sendable {
     private var _calls: [Call] = []
     var handler: @Sendable ([String]) throws -> CommandResult
     var delay: UInt64 = 0
+    var delayFor: @Sendable ([String]) -> UInt64 = { _ in 0 }
 
     init(_ handler: @escaping @Sendable ([String]) throws -> CommandResult = { _ in CommandResult(status: 0, stdout: "", stderr: "") }) {
         self.handler = handler
@@ -22,7 +23,8 @@ final class FakeRunner: CommandRunner, @unchecked Sendable {
 
     func run(_ executable: URL, _ arguments: [String], stdin: Data?, timeout: TimeInterval) async throws -> CommandResult {
         record(Call(args: arguments, stdin: stdin, timeout: timeout))
-        if delay > 0 { try await Task.sleep(nanoseconds: delay) }
+        let d = delay + delayFor(arguments)
+        if d > 0 { try await Task.sleep(nanoseconds: d) }
         return try handler(arguments)
     }
 }

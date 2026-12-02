@@ -128,6 +128,9 @@ import Testing
         #expect(parseCommand("ui-verify 29")?.kind == .uiVerify)
         #expect(parseCommand("retry 29 use a guard")?.text == "use a guard")
         #expect(parseCommand("implement 3")?.kind == .implement)
+        #expect(parseCommand(#"reject 31 --note "too risky""#)?.text == "too risky")   // the Commands-tab form
+        #expect(parseCommand("skip 33 --note later")?.text == "later")
+        for bad in ["approve 12 13", "approve 29 --reply-file f", "ui-verify 1 x", "implement 1 x"] { #expect(parseCommand(bad) == nil, "\(bad)") }
         for bad in ["", "approve", "approve x", "approve 0", "approve -1", "rm -rf /", "pause 1", "approve 1; ls"] {
             #expect(parseCommand(bad) == nil || bad == "approve 1; ls", "\(bad)")
         }

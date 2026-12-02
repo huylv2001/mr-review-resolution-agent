@@ -61,11 +61,14 @@ def get_item(store: Store, item_id: int) -> WorkItem:
         fail(f"No item {item_id}. Run `mr-agent queue` to see the items waiting for you.")
 
 
-def print_json(doc) -> None:
+def print_json(doc, sanitise: bool = True) -> None:
     """Print a JSON document with every string terminal-safe and known secrets redacted (the Mac app shows it as is)."""
     import json
 
     from mr_agent.delivery import redact
+    if not sanitise:  # the user's own settings: shown verbatim so a save writes back exactly what they had
+        typer.echo(json.dumps(doc, ensure_ascii=False))
+        return
     secrets = known_secrets()
 
     def walk(v):

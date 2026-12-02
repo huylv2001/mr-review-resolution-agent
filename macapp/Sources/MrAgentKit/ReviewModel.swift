@@ -20,6 +20,7 @@ public final class ReviewModel {
     public private(set) var detail: ItemDetail?
     public private(set) var banner: String?
     public private(set) var busy = false
+    public private(set) var verifying: Set<Int> = []
     public private(set) var log: [String] = []
 
     private let client: CLIClient?
@@ -46,6 +47,7 @@ public final class ReviewModel {
             selection = selection.intersection(seen!)
             if let f = focus, !seen!.contains(f) { focus = nil; detail = nil }
             if bannerFromRefresh { banner = nil }
+            if let f = focus { await select(f) }   // the open detail always matches what Approve would act on
             for i in fresh {
                 notifier.notify(title: i.isEscalated ? "!\(i.mrIid) needs you" : "!\(i.mrIid) is ready for approval",
                                 body: i.reason.isEmpty ? "Item \(i.id)" : "Item \(i.id): \(i.reason)")
@@ -69,7 +71,8 @@ public final class ReviewModel {
     // MARK: Deciding (one at a time; each acts on exactly the item it names)
 
     private func perform(_ label: String, _ op: (CLIClient) async throws -> String) async {
-        guard let client, !busy else { return }
+        guard let client else { return }
+        guard !busy else { append("✗ ignored: another command is still running"); return }
         busy = true
         defer { busy = false }
         append("$ mr-agent \(label)")
@@ -82,7 +85,6 @@ public final class ReviewModel {
             banner = error.localizedDescription; bannerFromRefresh = false
         }
         await refresh()
-        if let f = focus, seen?.contains(f) == true { await select(f) }
     }
 
     public func approveSelected() async {
@@ -115,11 +117,20 @@ public final class ReviewModel {
         guard !guidance.trimmingCharacters(in: .whitespaces).isEmpty else { banner = "Retry needs guidance for the next attempt."; bannerFromRefresh = false; return }
         await perform("retry \(id) --guidance …") { try await $0.retry(id, guidance: guidance) }
     }
+    /// ui-verify is a long build: it runs beside other decisions instead of blocking them (the CLI guards its own claim).
     public func uiVerify(_ id: Int, platform: String? = nil) async {
-        guard let item = items.first(where: { $0.id == id }) else { return }
-        await perform("ui-verify \(item.mrIid) --item \(id)" + (platform.map { " --platform \($0)" } ?? "")) {
-            try await $0.uiVerify(mr: item.mrIid, project: item.projectId, item: id, platform: platform)
+        guard let client, let item = items.first(where: { $0.id == id }), !verifying.contains(id) else { return }
+        verifying.insert(id)
+        defer { verifying.remove(id) }
+        append("$ mr-agent ui-verify \(item.mrIid) --item \(id)" + (platform.map { " --platform \($0)" } ?? ""))
+        do {
+            let out = try await client.uiVerify(mr: item.mrIid, project: item.projectId, item: id, platform: platform)
+            append(out.isEmpty ? "ok" : out)
+        } catch {
+            append("✗ \(error.localizedDescription)")
+            banner = error.localizedDescription; bannerFromRefresh = false
         }
+        await refresh()
     }
 
     /// The command box: the same commands as the buttons, as text.

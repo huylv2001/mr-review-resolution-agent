@@ -182,3 +182,33 @@ def test_doctor_command_outputs_json(cfg, monkeypatch):
     monkeypatch.setattr(cli_config.credentials, "get_token", lambda url: None)
     r = invoke("doctor", "--json")
     assert r.exit_code == 0 and {c["name"] for c in json.loads(r.stdout)["checks"]} >= {"config", "token", "project 129"}
+
+
+# --- review fixes ---
+
+def test_show_does_not_redact_a_command_that_contains_a_secret(cfg, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-secret-value-123456")
+    c = config.load()
+    c.projects[129].test_cmd = "TOKEN=sk-ant-secret-value-123456 pytest"
+    config.save(c)
+    d = shown()
+    assert d["projects"]["129"]["test_cmd"] == "TOKEN=sk-ant-secret-value-123456 pytest"   # the user's own setting, verbatim
+    assert apply(d).exit_code == 0
+    assert config.load().projects[129].test_cmd == "TOKEN=sk-ant-secret-value-123456 pytest"
+
+
+def test_an_existing_value_below_the_minimum_can_be_saved_unchanged_but_not_newly_set(cfg):
+    c = config.load()
+    c.poll_seconds, c.limits.push_per_hour = 5, 0
+    config.save(c)
+    assert apply(shown()).exit_code == 0          # untouched values are never re-validated
+    d = shown()
+    d["poll_seconds"] = 3                          # a NEW bad value is refused
+    assert apply(d).exit_code == 1
+
+
+def test_a_utf8_multiline_command_round_trips(cfg):
+    c = config.load()
+    c.projects[129].lint_cmd = "echo 'đẹp'\nls"
+    config.save(c)
+    assert apply(shown()).exit_code == 0 and config.load().projects[129].lint_cmd == "echo 'đẹp'\nls"

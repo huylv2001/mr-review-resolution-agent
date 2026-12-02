@@ -68,7 +68,7 @@ unit-tested with `swift test` against scripted runners and fixtures captured fro
 `MrAgentBar` (SwiftUI `MenuBarExtra` + window). `scripts/build-mac-app.sh` wraps it into `MrAgentBar.app`
 (`LSUIElement`, ad-hoc signed). Finding the CLI: saved path, else `/opt/homebrew/bin/mr-agent`, `/usr/local/bin/mr-agent`,
 `~/.local/bin/mr-agent`. Running it: `Process`, argument arrays only, fixed environment (`HOME`, `PATH`, `MR_AGENT_HOME`
-when set), 60 s timeout (the evidence run, `ui-verify`, has none and streams to the log pane). Decisions are serialised.
+when set, plus `ANTHROPIC_API_KEY`/`CLAUDE_CODE_OAUTH_TOKEN` if the app itself has them, forwarded to the CLI only; the app never asks for or stores a key), 60 s timeout (`ui-verify` is a long build: 4 h timeout, runs beside other decisions, its output appears in the log when it ends, not streamed). Decisions are serialised.
 Refresh every 30 s; a never-seen id after the first load notifies once. A CLI failure shows a banner and keeps the last
 good state.
 
@@ -81,3 +81,6 @@ whole-document merge with no project deletion; "Change token" opens Terminal wit
 Unsandboxed, like the CLI. `config apply` can change `build_cmd`/`lint_cmd`, which the agent later runs: that is the
 user's own trust boundary (same as editing the file) and is shown in a diff-style confirmation before saving.
 `stop` sends SIGINT mid-pass: the run loop already handles it. The JSON contract is a new public surface.
+
+## Known limits (from the final review, deferred)
+`actions` may offer ui_verify when a project has none configured and approve when the worktree is missing (the CLI then says so); `status --json` lacks `mr_iid`; `config apply` rewrites the whole file (comments lost, symlink replaced, backups never pruned); start/stop have no lock against a simultaneous double start; `--reply-file` is unbounded; a bulk approve's partial-failure summary is dropped from the log.

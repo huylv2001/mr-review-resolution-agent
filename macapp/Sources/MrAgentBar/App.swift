@@ -27,7 +27,7 @@ final class AppState {
     var agent: AgentModel
     var setup: SetupModel
     var cliURL: URL?
-    var cliPath: String { didSet { UserDefaults.standard.set(cliPath, forKey: "cliPath"); rebuild() } }
+    private(set) var cliPath: String
     var refreshSeconds: Int { didSet { UserDefaults.standard.set(refreshSeconds, forKey: "refreshSeconds") } }
     private let notifier = SystemNotifier()
     private var loop: Task<Void, Never>?
@@ -45,6 +45,14 @@ final class AppState {
         startLoop()
     }
 
+    /// Applied on purpose (Apply / Return), never per keystroke: it replaces the models, so unsaved Setup edits are dropped.
+    func setCLIPath(_ path: String) {
+        guard path != cliPath else { return }
+        cliPath = path
+        UserDefaults.standard.set(path, forKey: "cliPath")
+        rebuild()
+    }
+
     private func rebuild() {
         let url = locateCLI(saved: cliPath)
         let client = url.map { CLIClient(executable: $0) }
@@ -52,7 +60,7 @@ final class AppState {
         review = ReviewModel(client: client, notifier: notifier)
         agent = AgentModel(client: client)
         setup = SetupModel(client: client)
-        Task { await refreshAll() }
+        Task { await refreshAll(); await setup.load(); await setup.test() }
     }
 
     func refreshAll() async {

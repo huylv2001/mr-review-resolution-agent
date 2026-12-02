@@ -114,6 +114,37 @@ func queueJSON(_ ids: [Int], paused: String = "") -> String {
         #expect(args[1] == "1" && args[2] == "--reply-file" && !FileManager.default.fileExists(atPath: args[3]))
     }
 
+    @Test func refreshReloadsTheOpenDetailSoAStaleDiffIsNeverApproved() async {
+        let (m, r, _, _) = make()
+        await m.refresh(); await m.select(1)
+        let before = r.calls.filter { $0.args[0] == "show" }.count
+        await m.refresh()
+        #expect(r.calls.filter { $0.args[0] == "show" }.count == before + 1)
+    }
+
+    @Test func aSlowUiVerifyDoesNotBlockOtherDecisions() async {
+        let (m, r, _, _) = make()
+        r.delayFor = { $0[0] == "ui-verify" ? 300_000_000 : 0 }
+        await m.refresh()
+        async let v: Void = m.uiVerify(1)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        #expect(m.verifying == [1] && !m.busy)
+        await m.skip(2)
+        #expect(r.calls.map(\.args).contains(["skip", "2"]))
+        await v
+        #expect(m.verifying.isEmpty && m.log.contains { $0.contains("$ mr-agent ui-verify 501 --item 1") })
+    }
+
+    @Test func aCommandIgnoredBecauseAnotherRunsIsSaidInTheLog() async {
+        let (m, _, _, _) = make(delay: 80_000_000)
+        await m.refresh()
+        async let a: Void = m.reject(1)
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        await m.skip(2)
+        await a
+        #expect(m.log.contains { $0.contains("another command is still running") })
+    }
+
     @Test func runCommandMapsTextToTheClientAndRejectsNonsense() async {
         let (m, r, _, _) = make()
         await m.refresh()
@@ -122,6 +153,7 @@ func queueJSON(_ ids: [Int], paused: String = "") -> String {
         await m.runCommand("rm -rf /")
         await m.runCommand("retry 1")         // retry needs guidance
         await m.runCommand("ui-verify 1")
+        await m.runCommand("approve 1 2")      // extra text: refused, never a partial approve
         let decisions = r.calls.map(\.args).filter { !["queue", "show"].contains($0[0]) }
         #expect(decisions == [["reject", "2", "--note", "too risky"], ["ui-verify", "501", "--project", "129", "--item", "1"]])
         #expect(m.log.contains { $0.contains("item 99 is not in the queue") } && m.log.contains { $0.contains("not a command") })

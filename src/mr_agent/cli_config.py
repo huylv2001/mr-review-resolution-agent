@@ -45,8 +45,9 @@ def editable(cfg: Config) -> dict:
             "limits": {k: getattr(cfg.limits, k) for k in _LIMITS}, "projects": projects}
 
 
-def _int(v, where: str, minimum: int) -> int:
-    if isinstance(v, bool) or not isinstance(v, int) or v < minimum:
+def _int(v, where: str, minimum: int, current: int | None = None) -> int:
+    """An integer of at least `minimum`; the value already in the config is accepted as it is (it loaded fine)."""
+    if isinstance(v, bool) or not isinstance(v, int) or (v < minimum and v != current):
         raise ValueError(f"{where} must be an integer of at least {minimum}")
     return v
 
@@ -120,13 +121,13 @@ def apply(cfg: Config, doc: dict) -> Config:
             raise ValueError("gitlab_url must start with http:// or https://")
         new.gitlab_url = url
     if "poll_seconds" in doc:
-        new.poll_seconds = _int(doc["poll_seconds"], "poll_seconds", 10)
+        new.poll_seconds = _int(doc["poll_seconds"], "poll_seconds", 10, cfg.poll_seconds)
     for name in ("only_own_mrs", "skip_notices", "auto_rebase"):
         if name in doc:
             setattr(new, name, _bool(doc[name], name))
     if "limits" in doc:
         for k, v in _only(doc["limits"], _LIMITS, "limits").items():
-            setattr(new.limits, k, _int(v, f"limits.{k}", 1))
+            setattr(new.limits, k, _int(v, f"limits.{k}", 1, getattr(cfg.limits, k)))
         new.limits.validate()
     if "projects" in doc:
         if not isinstance(doc["projects"], dict):
@@ -144,7 +145,7 @@ def show(json_out: bool = typer.Option(True, "--json/--no-json", hidden=True)) -
     cfg = config.load()
     if cfg is None:
         fail("No configuration yet. Run `mr-agent setup`.")
-    print_json(editable(cfg))
+    print_json(editable(cfg), sanitise=False)
 
 
 @config_app.command("apply")
