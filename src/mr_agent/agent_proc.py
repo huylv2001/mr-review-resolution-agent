@@ -40,9 +40,9 @@ def is_agent_command(cmd: str) -> bool:
     """True only for the long-running `mr-agent run` (not `run --once`, other subcommands, or a tool that merely has
     mr-agent in a path such as `tail -f ~/.config/mr-agent/agent.log`)."""
     tokens = cmd.split()
-    base = [os.path.basename(t) for t in tokens]
     if not tokens:
         return False
+    base = [os.path.basename(t).lower() for t in tokens]   # macOS runs Python.app/Contents/MacOS/Python (capital P)
     if base[0].startswith("python") and "-m" in tokens and tokens.index("-m") + 1 < len(tokens) \
             and tokens[tokens.index("-m") + 1] == "mr_agent":
         args = tokens[tokens.index("-m") + 2:]

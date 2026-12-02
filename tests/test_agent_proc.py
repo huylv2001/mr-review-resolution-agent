@@ -81,3 +81,11 @@ def test_start_refuses_when_running_and_otherwise_spawns_detached(home, monkeypa
 ])
 def test_only_the_background_run_command_counts_as_the_agent(cmd, expected):
     assert agent_proc.is_agent_command(cmd) is expected
+
+
+def test_the_macos_python_app_binary_counts_as_the_agent():
+    # sys.executable on macOS (homebrew) is .../Python.app/Contents/MacOS/Python, with a capital P
+    cmd = "/opt/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python -m mr_agent run"
+    assert agent_proc.is_agent_command(cmd)
+    assert not agent_proc.is_agent_command(cmd + " --once")
+    assert not agent_proc.is_agent_command("/x/Python.app/Contents/MacOS/Python -m mr_agent queue")
