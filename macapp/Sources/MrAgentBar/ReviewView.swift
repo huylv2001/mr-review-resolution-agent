@@ -123,7 +123,7 @@ struct DetailView: View {
                     if let p = detail.policy { SectionBox(title: "Policy") { Text(verbatim: "\(p.action): \(p.reasons.joined(separator: "; "))") } }
                     if let diff = detail.diff, !diff.isEmpty {
                         SectionBox(title: "Diff") {
-                            ScrollView(.vertical) { DiffView(text: diff) }
+                            ScrollView([.horizontal, .vertical]) { DiffView(text: diff) }
                                 .frame(maxHeight: 460)
                         }
                     }

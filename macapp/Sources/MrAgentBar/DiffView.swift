@@ -1,7 +1,7 @@
 import SwiftUI
 import MrAgentKit
 
-/// A GitLab-style diff: one card per file (path, +added −removed), hunk headers, old/new line numbers and green/red rows.
+/// A GitLab-style diff (the caller provides one two-axis ScrollView so long lines scroll sideways; nesting scroll views blocked that): one card per file (path, +added −removed), hunk headers, old/new line numbers and green/red rows.
 struct DiffView: View {
     let files: [DiffFile]
 
@@ -20,18 +20,16 @@ struct DiffView: View {
                     .font(.system(size: 12, weight: .semibold))
                     .padding(.horizontal, 10).padding(.vertical, 7)
                     .background(Color.gray.opacity(0.22))
-                    ScrollView(.horizontal) {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(file.hunks) { hunk in
-                                Text(verbatim: hunk.header).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
-                                    .padding(.horizontal, 10).padding(.vertical, 3)
-                                    .frame(maxWidth: .infinity, alignment: .leading).background(Color.gray.opacity(0.12))
-                                ForEach(hunk.lines) { l in row(l) }
-                            }
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(file.hunks) { hunk in
+                            Text(verbatim: hunk.header).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+                                .padding(.horizontal, 10).padding(.vertical, 3)
+                                .frame(maxWidth: .infinity, alignment: .leading).background(Color.gray.opacity(0.12))
+                            ForEach(hunk.lines) { l in row(l) }
                         }
-                        .frame(minWidth: 0, alignment: .leading)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .clipShape(.rect(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.gray.opacity(0.35)))
             }
