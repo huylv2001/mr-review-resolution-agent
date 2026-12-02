@@ -17,10 +17,11 @@ final class FakeRunner: CommandRunner, @unchecked Sendable {
     init(_ handler: @escaping @Sendable ([String]) throws -> CommandResult = { _ in CommandResult(status: 0, stdout: "", stderr: "") }) {
         self.handler = handler
     }
+    private func record(_ c: Call) { lock.lock(); _calls.append(c); lock.unlock() }
     var calls: [Call] { lock.lock(); defer { lock.unlock() }; return _calls }
 
     func run(_ executable: URL, _ arguments: [String], stdin: Data?, timeout: TimeInterval) async throws -> CommandResult {
-        lock.lock(); _calls.append(Call(args: arguments, stdin: stdin, timeout: timeout)); lock.unlock()
+        record(Call(args: arguments, stdin: stdin, timeout: timeout))
         if delay > 0 { try await Task.sleep(nanoseconds: delay) }
         return try handler(arguments)
     }
