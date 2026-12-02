@@ -12,7 +12,7 @@
   },
   "projects": {
     "129": {
-      "local_path": "/var/folders/c0/b5xl8w5n0p17grwq4t5qhmbm0000gn/T/mr-agent-fixtures-o9ws0xfc/repo129",
+      "local_path": "/var/folders/c0/b5xl8w5n0p17grwq4t5qhmbm0000gn/T/mr-agent-fixtures-7pklys9i/repo129",
       "build_cmd": "",
       "test_cmd": "",
       "lint_cmd": "lint it",

@@ -372,12 +372,15 @@ mid-run and run again (the stale run is reaped); `ui-verify --purge`. For Androi
 ## Mac menu bar app (optional)
 
 A small native app (`macapp/`, SwiftUI, macOS 14+) for people who find the commands clumsy. It lives in the menu bar
-with a count of what waits for you, and has four tabs:
+with a count of what waits for you, and has five tabs:
 
 - **Review**: the list, every detail (comment, plan, checks, diff, UI screenshots, draft reply) and the buttons Approve
   (several at once), Edit reply & approve, Reject, Skip, Implement, Retry and ui-verify, plus a box that takes the same
   commands as text. macOS notifications announce new items.
 - **Agent**: start, stop, pause and resume `mr-agent run`, tokens today against the limit, recent activity.
+- **Cleanup**: finished merge requests whose worktree can be deleted, with sizes; each Delete asks first, and a
+  worktree with unsaved work is kept. The same from the terminal: `mr-agent clean` (asks per worktree), `clean --json`,
+  `clean --yes ID`. The agent announces new candidates once.
 - **Setup**: GitLab URL and connection test, projects (id, repository, build/test/lint commands, UI verify per
   platform), limits and app options. Changes are shown first and saved through `mr-agent config apply` (validated, with a
   `config.toml.bak-<time>` backup). The GitLab token is typed in Terminal (`mr-agent setup`), never in the app.

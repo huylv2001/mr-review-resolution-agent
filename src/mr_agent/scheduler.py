@@ -10,7 +10,7 @@ from contextlib import AbstractContextManager, nullcontext
 
 import httpx
 
-from mr_agent import trust
+from mr_agent import clean as cleaning, config, trust
 from mr_agent.collector import collect
 from mr_agent.delivery import redact
 from mr_agent.gitlab.base import AuthError
@@ -61,6 +61,30 @@ def _on_reopened(ctx: Context, item: WorkItem) -> None:
         trust.demote(ctx.store, str(item.category), "reopened", notify=ctx.notify)
 
 
+def announce_cleanup(ctx: Context, min_interval: int = 1800) -> None:
+    """Tell the user, once per change, that finished worktrees can be deleted (they approve with `mr-agent clean` or the app).
+    Scans at most every `min_interval` seconds; a failed notification is retried on the next scan."""
+    try:
+        now = ctx.now()
+        scanned = float(ctx.store.get_flag("cleanup_scanned_at") or 0)
+        if min_interval and now - scanned < min_interval:
+            return
+        ctx.store.set_flag("cleanup_scanned_at", str(now))
+        safe = [c for c in cleaning.candidates(ctx.store, ctx.cfg, ctx.home or config.home()) if c.safe]
+        ids = {c.id for c in safe}
+        last = set(filter(None, (ctx.store.get_flag("cleanup_announced") or "").split(",")))
+        if ids - last:  # something new; a shrinking set is not news, an empty one resets
+            mb = sum(c.bytes for c in safe) / 1_000_000
+            ctx.notify(f"mr-agent: {len(safe)} finished MR worktree(s), {mb:,.0f} MB, can be deleted. "
+                       "Open the mr-agent app (Cleanup tab) or run `mr-agent clean`.")
+        ctx.store.set_flag("cleanup_announced", ",".join(sorted(ids)))
+    except Exception as e:  # housekeeping must never stop a pass
+        try:
+            ctx.store.audit("error", {"error": f"cleanup scan: {type(e).__name__}: {e}"[:300]})
+        except Exception:
+            pass
+
+
 async def run_pass(ctx: Context) -> None:
     """One round. Collect finishes for all MRs before any delivery (collector assumes DONE => resolved)."""
     me = ctx.gl.current_user()
@@ -68,6 +92,7 @@ async def run_pass(ctx: Context) -> None:
     open_mrs = ctx.gl.list_open_mrs(owner_id(ctx.gl, ctx.cfg, me) if ctx.cfg.only_own_mrs else None,
                                     list(ctx.cfg.projects))
     cleanup_closed(ctx, {(m.project_id, m.iid) for m in open_mrs})
+    announce_cleanup(ctx)
     for mr in open_mrs:
         if ctx.store.get_flag("paused"):
             return

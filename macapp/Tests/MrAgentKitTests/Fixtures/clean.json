@@ -1,0 +1,30 @@
+{
+  "candidates": [
+    {
+      "id": "129-597",
+      "project_id": 129,
+      "mr_iid": 597,
+      "kind": "finished",
+      "bytes": 124,
+      "states": {
+        "DONE": 1
+      },
+      "safe": true,
+      "reason": "",
+      "path": "/var/folders/c0/b5xl8w5n0p17grwq4t5qhmbm0000gn/T/mr-agent-fixtures-7pklys9i/worktrees/129-597"
+    },
+    {
+      "id": "129-601",
+      "project_id": 129,
+      "mr_iid": 601,
+      "kind": "finished",
+      "bytes": 136,
+      "states": {
+        "SKIPPED": 1
+      },
+      "safe": false,
+      "reason": "it has uncommitted changes",
+      "path": "/var/folders/c0/b5xl8w5n0p17grwq4t5qhmbm0000gn/T/mr-agent-fixtures-7pklys9i/worktrees/129-601"
+    }
+  ]
+}

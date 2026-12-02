@@ -115,6 +115,20 @@ public struct ApplyResult: Decodable, Equatable, Sendable {
     public let restartNeeded: Bool
 }
 
+public struct CleanCandidate: Decodable, Identifiable, Equatable, Sendable {
+    public let id: String
+    public let projectId: Int
+    public let mrIid: Int
+    public let kind: String      // finished | orphan
+    public let bytes: Int
+    public let states: [String: Int]
+    public let safe: Bool
+    public let reason: String
+    public let path: String
+}
+
+public struct CleanList: Decodable, Equatable, Sendable { public let candidates: [CleanCandidate] }
+
 // MARK: - Editable settings (`config show --json` / `config apply`)
 
 public struct PlatformSettings: Codable, Equatable, Sendable {

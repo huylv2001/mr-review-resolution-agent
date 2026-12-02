@@ -26,6 +26,7 @@ final class AppState {
     var review: ReviewModel
     var agent: AgentModel
     var setup: SetupModel
+    var cleanup: CleanupModel
     var cliURL: URL?
     private(set) var cliPath: String
     var refreshSeconds: Int { didSet { UserDefaults.standard.set(refreshSeconds, forKey: "refreshSeconds") } }
@@ -42,6 +43,7 @@ final class AppState {
         review = ReviewModel(client: client, notifier: notifier)
         agent = AgentModel(client: client)
         setup = SetupModel(client: client)
+        cleanup = CleanupModel(client: client)
         startLoop()
     }
 
@@ -60,13 +62,20 @@ final class AppState {
         review = ReviewModel(client: client, notifier: notifier)
         agent = AgentModel(client: client)
         setup = SetupModel(client: client)
+        cleanup = CleanupModel(client: client)
         Task { await refreshAll(); await setup.load(); await setup.test() }
     }
 
     func refreshAll() async {
         await review.refresh()
         await agent.refresh()
+        if Date().timeIntervalSince(lastCleanupScan) > 300 {   // a scan walks every worktree: not on every poll
+            lastCleanupScan = Date()
+            await cleanup.refresh()
+        }
     }
+
+    private var lastCleanupScan = Date.distantPast
 
     private func startLoop() {
         loop = Task { [weak self] in

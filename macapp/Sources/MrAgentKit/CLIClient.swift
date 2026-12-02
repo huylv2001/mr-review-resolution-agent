@@ -137,6 +137,11 @@ public final class CLIClient: @unchecked Sendable {
     public func doctor() async throws -> DoctorReport { try await json(["doctor", "--json"]) }
     public func config() async throws -> EditableConfig { try await json(["config", "show", "--json"]) }
 
+    public func cleanCandidates(fetch: Bool = false) async throws -> [CleanCandidate] {
+        let l: CleanList = try await json(["clean", "--json"] + (fetch ? ["--fetch"] : []))
+        return l.candidates
+    }
+
     // Deciding (each returns the CLI's own message)
     public func approve(_ ids: [Int], replyFile: URL? = nil) async throws -> String {
         var args = ["approve"] + ids.map(String.init)
@@ -157,6 +162,9 @@ public final class CLIClient: @unchecked Sendable {
         if let platform { args += ["--platform", platform] }
         return try await text(args, timeout: 4 * 3600)
     }
+
+    /// Deletes exactly these finished worktrees. The CLI re-checks each one and refuses any with unsaved work.
+    public func deleteWorktrees(_ ids: [String]) async throws -> String { try await text(["clean", "--yes"] + ids, timeout: 600) }
 
     // Agent
     public func start() async throws -> String { try await text(["start"]) }
