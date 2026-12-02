@@ -109,7 +109,7 @@ public final class CLIClient: @unchecked Sendable {
     private let runner: CommandRunner
     private let timeout: TimeInterval
 
-    public init(executable: URL, runner: CommandRunner = ProcessRunner(), timeout: TimeInterval = 60) {
+    public init(executable: URL, runner: CommandRunner = ProcessRunner(), timeout: TimeInterval = 180) {
         self.executable = executable; self.runner = runner; self.timeout = timeout
     }
 

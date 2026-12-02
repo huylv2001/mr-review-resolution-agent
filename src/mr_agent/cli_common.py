@@ -13,7 +13,7 @@ from mr_agent.lock import LockTimeout, run_lock
 from mr_agent.models import WorkItem
 from mr_agent.store import Store
 
-LOCK_TIMEOUT_S = 30
+LOCK_TIMEOUT_S = 120  # a pass can run the agent for minutes: a command waits for it instead of failing at once
 _TERMINAL_UNSAFE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]"
                               r"|[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
@@ -46,7 +46,7 @@ def locked(fn):
             with run_lock(config.home(), LOCK_TIMEOUT_S):
                 return fn(*args, **kwargs)
         except LockTimeout:
-            fail("the agent is mid-pass, try again in a moment.")
+            fail("the agent is mid-pass and still busy after waiting; try again in a moment.")
     return wrapper
 
 
