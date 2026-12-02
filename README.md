@@ -369,6 +369,35 @@ MR end to end and open the screenshots; break `build_cmd` on purpose (expect `er
 mid-run and run again (the stale run is reaped); `ui-verify --purge`. For Android run the same checks with `--platform android`, plus: stop the Mac's own emulator
 (if any) before and after and confirm it is untouched, and that no `qemu`/`emulator` process of ours stays running.
 
+## Mac menu bar app (optional)
+
+A small native app (`macapp/`, SwiftUI, macOS 14+) for people who find the commands clumsy. It lives in the menu bar
+with a count of what waits for you, and has four tabs:
+
+- **Review**: the list, every detail (comment, plan, checks, diff, UI screenshots, draft reply) and the buttons Approve
+  (several at once), Edit reply & approve, Reject, Skip, Implement, Retry and ui-verify, plus a box that takes the same
+  commands as text. macOS notifications announce new items.
+- **Agent**: start, stop, pause and resume `mr-agent run`, tokens today against the limit, recent activity.
+- **Setup**: GitLab URL and connection test, projects (id, repository, build/test/lint commands, UI verify per
+  platform), limits and app options. Changes are shown first and saved through `mr-agent config apply` (validated, with a
+  `config.toml.bak-<time>` backup). The GitLab token is typed in Terminal (`mr-agent setup`), never in the app.
+- **Commands**: a cheat sheet of the CLI command behind every button.
+
+The app never opens the database and never writes the config itself: every read and change runs the `mr-agent` CLI
+(`queue --json`, `show ID --json`, `status --json`, `config show|apply`, `doctor --json`, `start`, `stop`, `approve
+--reply-file`, ...), so the guards, policy, locks and audit log behave exactly as in the terminal.
+
+```bash
+scripts/build-mac-app.sh            # builds macapp/build/MrAgentBar.app (needs Xcode's command line tools)
+open macapp/build/MrAgentBar.app    # or copy it to /Applications
+```
+
+It finds `mr-agent` at `/opt/homebrew/bin`, `/usr/local/bin` or `~/.local/bin` (see `scripts/install-cli.sh`), or at the
+path you set in Setup. Notes: an app started from Finder does not see your shell's environment, so if the agent needs
+`ANTHROPIC_API_KEY` from your shell profile, start the agent from Terminal instead of the Agent tab. The app is ad-hoc
+signed; the first launch may need right-click > Open. Tests: `cd macapp && swift test` (the JSON fixtures come from the
+real CLI: `.venv/bin/python macapp/scripts/make_fixtures.py`).
+
 ## Delivery
 
 Done by the next `mr-agent run` pass, in this order, each step idempotent:

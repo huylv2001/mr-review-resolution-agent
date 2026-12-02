@@ -3,7 +3,7 @@
     {
       "name": "config",
       "ok": true,
-      "detail": "/var/folders/c0/b5xl8w5n0p17grwq4t5qhmbm0000gn/T/mr-agent-fixtures-jrtjt0p8/config.toml"
+      "detail": "/var/folders/c0/b5xl8w5n0p17grwq4t5qhmbm0000gn/T/mr-agent-fixtures-o9ws0xfc/config.toml"
     },
     {
       "name": "token",
@@ -18,7 +18,7 @@
     {
       "name": "project 129",
       "ok": true,
-      "detail": "/var/folders/c0/b5xl8w5n0p17grwq4t5qhmbm0000gn/T/mr-agent-fixtures-jrtjt0p8/repo129"
+      "detail": "/var/folders/c0/b5xl8w5n0p17grwq4t5qhmbm0000gn/T/mr-agent-fixtures-o9ws0xfc/repo129"
     },
     {
       "name": "sandbox",
