@@ -76,6 +76,7 @@ def test_run_fake_builds_fake_gitlab_without_config(home, repos, monkeypatch):
     assert r.exit_code == 0, r.output
     ctx = seen[0]
     assert type(ctx.gl).__name__ == "FakeGitLab" and 1 in ctx.cfg.projects
+    assert ctx.cfg.projects[1].ci_required is False  # the fixture has no pipelines: the offline trial must reach DONE
     assert (Path(ctx.cfg.projects[1].local_path) / ".git").exists()
     assert ctx.token()  # delivery needs a non-empty (fake) token
 
@@ -890,3 +891,20 @@ def test_an_older_stored_report_without_checks_run_loads(home):
     store.conn.commit()
     assert store.get(item.id).report.checks_run is None
     assert "build ok, tests ok" in invoke("show", str(item.id)).output
+
+
+def test_skip_of_an_item_with_a_pushed_commit_does_not_say_nothing_changed(home):
+    store, item = new_item(home, state=State.ESCALATED, kind="code_change", category=Category.null_check,
+                           commit_sha="c" * 40)
+    store.audit("push", {"item": item.id, "branch": "feature/x", "sha": "c" * 40})
+    _notices_on(home)
+    invoke("skip", str(item.id), "--note", "checked by hand, it is fine")
+    [n] = store.notices_list()
+    assert "already pushed" in n["text"] and "Nothing was changed" not in n["text"] and "checked by hand" in n["text"]
+
+
+def test_skip_of_an_item_with_no_pushed_commit_keeps_the_default_wording(home):
+    store, item = new_item(home)
+    _notices_on(home)
+    invoke("skip", str(item.id))
+    assert "Nothing was changed" in store.notices_list()[0]["text"]

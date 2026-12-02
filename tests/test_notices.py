@@ -195,3 +195,11 @@ def test_an_escalated_suggestion_gets_a_waiting_notice_without_resolving(make_or
     assert o.item("d1").state.value == "ESCALATED"
     [reply] = calls(o, "reply")
     assert "waiting" in reply[4] and calls(o, "resolve") == []
+
+
+def test_a_notice_for_an_item_whose_commit_is_already_pushed_does_not_claim_nothing_changed():
+    for kind in ("skipped", "rejected"):
+        text = notice_text(kind, "", pushed=True)
+        assert "already pushed" in text and "Nothing was changed" not in text and text.endswith(SIGNATURE)
+        assert reply_violations(text) == []
+    assert "Nothing was changed" in notice_text("skipped", "", pushed=False)

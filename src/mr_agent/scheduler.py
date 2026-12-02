@@ -1,8 +1,10 @@
 """Polling scheduler (spec §5.7): each pass collects every MR's threads, then processes the MRs one by one."""
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
+import traceback
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 
@@ -20,6 +22,7 @@ from mr_agent.owner import OwnerNotFound, owner_id
 from mr_agent.ui_verify.spawn import maybe_spawn_verify
 
 AUTH_MESSAGE = "mr-agent: GitLab rejected the token - run `mr-agent setup`"
+RENOTIFY_S = 3600  # a failure that goes on is announced again this often (and at once when its kind changes)
 BACKOFF_MAX_S = 600  # the longest wait between passes while GitLab is unreachable or the agent keeps failing
 
 
@@ -29,8 +32,15 @@ def backoff_seconds(poll_seconds: int, failures: int) -> float:
 
 
 def is_transient(e: Exception) -> bool:
-    """A network-level failure or a GitLab 5xx (the REST client raises RuntimeError("GitLab ... failed: HTTP n"))."""
-    return isinstance(e, httpx.HTTPError) or (isinstance(e, RuntimeError) and str(e).startswith("GitLab "))
+    """A network-level failure, a GitLab 5xx or a 429 (the REST client raises RuntimeError("GitLab ... failed: HTTP n")).
+
+    Any other 4xx (403, 404...) is not transient: it will not fix itself, so it is reported as an error."""
+    if isinstance(e, httpx.HTTPError):
+        return True
+    if isinstance(e, RuntimeError) and str(e).startswith("GitLab "):
+        m = re.search(r"HTTP (\d{3})", str(e))
+        return bool(m) and (int(m.group(1)) >= 500 or int(m.group(1)) == 429)
+    return False
 
 NO_PROJECTS_MESSAGE = "mr-agent: no projects configured - nothing is monitored; re-run `mr-agent setup` and add a project"
 
@@ -77,26 +87,39 @@ async def run_pass(ctx: Context) -> None:
                                       "error": redact(f"{type(e).__name__}: {e}", secrets)[:500]})
 
 
-def _report_failure(ctx: Context, e: Exception, failures: int, first: bool) -> None:
-    """Audit every failed pass; notify and print only when an outage starts (not on every retry)."""
+def _report_failure(ctx: Context, e: Exception, failures: int, seen: dict) -> None:
+    """Announce a failed pass: when its kind first appears, when the kind changes, and again every RENOTIFY_S while
+    it goes on; between those, retries are silent (a transient failure writes nothing, an unexpected error is audited
+    every pass). An unexpected error also prints its traceback (redacted)."""
     try:
         secrets = ctx.secrets()
     except Exception:
         secrets = []
     detail = redact(f"{type(e).__name__}: {e}", secrets)[:300]
-    if is_transient(e):
-        if first:
+    transient = is_transient(e)
+    key = (transient, type(e).__name__)
+    now = ctx.now()
+    new_kind = seen.get("key") != key
+    due = new_kind or now - seen.get("at", 0.0) >= RENOTIFY_S
+    if transient:
+        if new_kind:
             ctx.store.audit("outage_started", {"error": detail})
-            msg = (f"mr-agent: GitLab is unreachable or failing ({detail}); retrying with a growing wait "
-                   f"(at most {BACKOFF_MAX_S}s)")
-            print(msg, file=sys.stderr)
-            ctx.notify(msg)
+        elif due:
+            ctx.store.audit("outage_continues", {"failed_passes": failures, "error": detail})
+    else:
+        ctx.store.audit("error", {"error": detail, "pass": failures})
+    if not due:
         return
-    ctx.store.audit("error", {"error": detail, "pass": failures})
-    if first:
+    seen.update(key=key, at=now)
+    if transient:
+        msg = (f"mr-agent: GitLab is unreachable or failing ({detail}); retrying with a growing wait "
+               f"(at most {BACKOFF_MAX_S}s)")
+    else:
         msg = f"mr-agent: an unexpected error stopped a pass ({detail}); the agent keeps running"
-        print(msg, file=sys.stderr)
-        ctx.notify(msg)
+        tb = redact("".join(traceback.format_exception(e)), secrets)
+        print(tb, file=sys.stderr)
+    print(msg, file=sys.stderr)
+    ctx.notify(msg)
 
 
 async def run_loop(ctx: Context, once: bool,
@@ -109,7 +132,7 @@ async def run_loop(ctx: Context, once: bool,
     auth_reported = False
     owner_reported = False
     failures = 0
-    outage_reported = False
+    seen: dict = {}  # what was last announced: the kind of failure and when
     if not ctx.cfg.projects:  # I5
         msg = NO_PROJECTS_MESSAGE
         print(msg, file=sys.stderr)
@@ -123,7 +146,8 @@ async def run_loop(ctx: Context, once: bool,
             if failures:
                 ctx.store.audit("outage_ended", {"failed_passes": failures})
                 ctx.notify(f"mr-agent: recovered after {failures} failed pass(es)")
-                failures, outage_reported = 0, False
+                failures = 0
+                seen.clear()
         except LockTimeout:
             pass
         except OwnerNotFound as e:  # I7: reported once, retried next pass
@@ -141,8 +165,11 @@ async def run_loop(ctx: Context, once: bool,
                 raise
             failures += 1
             delay = backoff_seconds(ctx.cfg.poll_seconds, failures)
-            _report_failure(ctx, e, failures, first=not outage_reported)
-            outage_reported = True
+            try:
+                _report_failure(ctx, e, failures, seen)
+            except Exception as report_error:  # a locked database or a full disk must not end the loop either
+                print(f"mr-agent: could not record a failed pass ({type(report_error).__name__}); "
+                      f"the failure was {type(e).__name__}", file=sys.stderr)
         if once:
             return
         await ctx.sleep(delay)

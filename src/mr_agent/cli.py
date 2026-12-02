@@ -90,7 +90,7 @@ def _fake_gitlab(fixture: Path, remote: Path) -> tuple[FakeGitLab, Config]:
         clone = config.home() / "fake-clone"
         if not clone.exists():
             subprocess.run(["git", "clone", "-q", str(remote), str(clone)], check=True, capture_output=True)
-        cfg.projects[project_id] = ProjectConfig(local_path=str(clone))
+        cfg.projects[project_id] = ProjectConfig(local_path=str(clone), ci_required=False)  # the fixture has no pipelines
     return gl, cfg
 
 
@@ -215,12 +215,12 @@ def _require_move(item: WorkItem, to: State) -> None:
 _NOTICE_HINT = (" A reason will be posted on the thread and the thread resolved on the next pass of `mr-agent run`.")
 
 
-def _notice_for(item: WorkItem, kind: str, note: str) -> str | None:
+def _notice_for(store: Store, item: WorkItem, kind: str, note: str) -> str | None:
     """The reply to post for `kind` when skip_notices is on (checked now, so a bad note changes nothing); else None."""
     cfg = config.load()
     if cfg is None or not cfg.skip_notices:
         return None
-    text = notice_text(kind, note)
+    text = notice_text(kind, note, pushed=delivery._push_audited(store, item) is not None)
     if (problems := notice_problems(text, known_secrets())):
         fail("The reason cannot be posted: " + "; ".join(problems))
     return text
@@ -317,7 +317,7 @@ def reject(item_id: int = typer.Argument(..., metavar="ID"),
     store = open_store()
     item = get_item(store, item_id)
     _require_move(item, State.REJECTED)
-    text = _notice_for(item, "rejected", note)
+    text = _notice_for(store, item, "rejected", note)
     _discard_commit(store, item)
     _move(store, item, State.REJECTED, f"rejected: {note}" if note else "rejected")
     store.audit("reject", {"item": item.id, "note": note})
@@ -354,7 +354,7 @@ def skip(item_id: int = typer.Argument(..., metavar="ID"),
     store = open_store()
     item = get_item(store, item_id)
     _require_move(item, State.SKIPPED)
-    text = _notice_for(item, "skipped", note)
+    text = _notice_for(store, item, "skipped", note)
     _discard_commit(store, item)
     _move(store, item, State.SKIPPED, "skipped by user")
     queued = _queue_notice(store, item, "skipped", text)

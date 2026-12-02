@@ -172,3 +172,87 @@ def test_a_pass_that_fails_after_collect_leaves_a_consistent_store(make_orch):
     drive(o, 2)
     items = o.store.list()
     assert len(items) == 1 and items[0].state == State.AWAITING_APPROVAL  # no duplicate, the work completed
+
+
+# --- final review fixes ---
+
+import sqlite3  # noqa: E402
+
+
+def drive_with_clock(o, n):
+    """Like `drive`, but the context clock advances by every sleep (so hour-long outages run instantly)."""
+    clock = [1_000_000.0]
+    slept = []
+
+    async def sleep(seconds):
+        slept.append(seconds)
+        clock[0] += seconds
+        if len(slept) >= n:
+            raise StopLoop
+
+    o.ctx.sleep, o.ctx.now = sleep, lambda: clock[0]
+    o.cfg.poll_seconds = 60
+    with pytest.raises(StopLoop):
+        asyncio.run(scheduler.run_loop(o.ctx, once=False))
+    return slept
+
+
+@pytest.mark.parametrize("code,transient", [(500, True), (502, True), (503, True), (429, True),
+                                            (400, False), (401, False), (403, False), (404, False)])
+def test_only_server_side_gitlab_errors_are_transient(code, transient):
+    assert scheduler.is_transient(RuntimeError(f"GitLab GET /x failed: HTTP {code}")) is transient
+
+
+def test_a_permanent_4xx_is_reported_as_an_error_not_as_an_outage(make_orch):
+    o = make_orch()
+    o.gl.current_user = failing_then_working(o.gl.current_user, [RuntimeError("GitLab GET /x failed: HTTP 404")])
+    drive(o, 2)
+    assert not notes_with(o, "unreachable") and len(notes_with(o, "unexpected")) == 1
+    assert [e["kind"] for e in o.store.audit_log()].count("error") == 1
+
+
+def test_a_persistent_failure_is_reported_again_after_an_hour(make_orch):
+    o = make_orch()
+    o.gl.current_user = failing_then_working(o.gl.current_user, [httpx.ConnectError("down")] * 40)
+    drive_with_clock(o, 14)  # 60+120+240+480 then 600 each: well over an hour of failing
+    assert len(notes_with(o, "unreachable")) == 2  # once at the start, once an hour later, not on every retry
+    kinds = [e["kind"] for e in o.store.audit_log()]
+    assert kinds.count("outage_started") == 1 and kinds.count("outage_continues") == 1
+
+
+def test_a_new_kind_of_failure_is_reported_even_inside_the_same_outage(make_orch):
+    o = make_orch()
+    o.gl.current_user = failing_then_working(o.gl.current_user, [httpx.ConnectError("x"), ValueError("a real bug")])
+    drive(o, 3)
+    assert len(notes_with(o, "unreachable")) == 1 and len(notes_with(o, "unexpected")) == 1
+
+
+def test_a_bug_followed_by_an_outage_audits_the_start_of_the_outage(make_orch):
+    o = make_orch()
+    o.gl.current_user = failing_then_working(o.gl.current_user, [ValueError("bug"), httpx.ConnectError("down")])
+    drive(o, 3)
+    kinds = [e["kind"] for e in o.store.audit_log()]
+    assert "outage_started" in kinds and kinds.index("outage_started") < kinds.index("outage_ended")
+
+
+def test_a_non_transient_failure_prints_its_traceback(make_orch, capsys):
+    o = make_orch()
+    o.gl.current_user = failing_then_working(o.gl.current_user, [ValueError("a real bug")])
+    drive(o, 2)
+    err = capsys.readouterr().err
+    assert "Traceback" in err and "ValueError: a real bug" in err
+
+
+def test_a_failing_report_does_not_end_the_loop(make_orch, capsys):
+    o = make_orch()
+    real_audit = o.store.audit
+
+    def audit(kind, payload):
+        if kind in ("outage_started", "error"):
+            raise sqlite3.OperationalError("database is locked")
+        return real_audit(kind, payload)
+
+    o.store.audit = audit
+    o.gl.current_user = failing_then_working(o.gl.current_user, [httpx.ConnectError("down")])
+    drive(o, 2)  # StopLoop, not OperationalError
+    assert "could not record" in capsys.readouterr().err

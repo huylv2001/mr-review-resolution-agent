@@ -53,7 +53,10 @@ def approve(store: Store, item: WorkItem, reply_text: str | None, wt: Path, repl
     """
     draft = finalize_reply(item.plan.draft_reply if item.plan else "")
     final = draft if reply_text is None else finalize_reply(reply_text)
-    diff_rejected = reply_only and item.plan is not None and item.plan.kind == "code_change"
+    # Replying instead of a planned diff rejects the diff, unless the commit is already on the branch (it was pushed and
+    # then escalated, for example for lack of CI): then the user only resolves the thread by hand.
+    diff_rejected = (reply_only and item.plan is not None and item.plan.kind == "code_change"
+                     and _push_audited(store, item) is None)
     reply_only = reply_only or (item.plan is not None and item.plan.kind != "code_change")
     if not final.removesuffix(SIGNATURE).strip() and (reply_only or item.plan is None):
         raise ValueError("cannot approve an empty reply for a reply-only item")

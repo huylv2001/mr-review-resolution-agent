@@ -760,3 +760,24 @@ def test_approve_records_a_human_source_by_default(env):
 def test_approve_can_record_an_automatic_source(env):
     env.item = delivery.approve(env.store, env.item, None, env.wt, source="auto")
     assert _source(env) == "auto"
+
+
+# --- a pushed item that was escalated for lack of CI ---
+
+def test_replying_to_an_escalated_pushed_item_is_not_a_rejected_diff(env):
+    env.approve()
+    env.step()
+    assert env.step(now=time.time() + 200).state == State.ESCALATED  # pushed, but no CI result
+    for to in (State.TRIAGED, State.PLANNED, State.IMPLEMENTING, State.VALIDATING, State.AWAITING_APPROVAL):
+        env.store.transition(env.item, to, "test: what `mr-agent reply` does")
+    item = delivery.approve(env.store, env.item, None, env.wt, reply_only=True)
+    assert item.state == State.APPROVED
+    row = env.store.conn.execute("SELECT approved_unchanged FROM trust_evidence WHERE item_id=?", (item.id,)).fetchone()
+    assert row[0] == 1  # the commit was accepted (it is on the branch): not "the diff was rejected"
+    assert env.kinds("trust_demote") == [] or all(e["reason"] != "diff_rejected" for e in env.kinds("trust_demote"))
+
+
+def test_replying_instead_of_an_unpushed_diff_is_still_a_rejection(env):
+    item = delivery.approve(env.store, env.item, None, env.wt, reply_only=True)
+    row = env.store.conn.execute("SELECT approved_unchanged FROM trust_evidence WHERE item_id=?", (item.id,)).fetchone()
+    assert row[0] == 0 and any(e["reason"] == "diff_rejected" for e in env.kinds("trust_demote"))

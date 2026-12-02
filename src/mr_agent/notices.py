@@ -16,18 +16,20 @@ from mr_agent.guards.secret_scan import secret_scan
 MAX_ATTEMPTS = 3
 
 
-def notice_text(kind: str, detail: str = "") -> str:
-    """The signed reply for a notice of `kind`; `detail` is the rule (filtered) or the user's reason."""
+def notice_text(kind: str, detail: str = "", pushed: bool = False) -> str:
+    """The signed reply for a notice of `kind`; `detail` is the rule (filtered) or the user's reason. `pushed`: the item's
+    commit is already on the branch, so "nothing was changed" would be false."""
     detail = detail.strip()
+    unchanged = ("The change that was already pushed stays on the branch." if pushed else "Nothing was changed.")
     if kind == "filtered":
         body = (f"Not handled by mr-agent: {detail} (a rule in its configuration). Nothing was changed. "
                 "Reopen this thread if it still needs attention.")
     elif kind == "skipped":
-        body = (f"Skipped by the MR author: {detail}. Nothing was changed." if detail else
-                "Not handled by mr-agent: this comment was left to a person. Nothing was changed.")
+        body = (f"Skipped by the MR author: {detail}. {unchanged}" if detail else
+                f"Not handled by mr-agent: this comment was left to a person. {unchanged}")
     elif kind == "rejected":
-        body = (f"The proposed change was rejected by the MR author: {detail}. Nothing was changed." if detail else
-                "mr-agent's proposed change was rejected by the MR author. Nothing was changed.")
+        body = (f"The proposed change was rejected by the MR author: {detail}. {unchanged}" if detail else
+                f"mr-agent's proposed change was rejected by the MR author. {unchanged}")
     elif kind == "escalated":
         body = ("mr-agent did not change anything for this comment: it reads as an optional suggestion or an "
                 "unclear request, so it is waiting for the MR author to decide.")
