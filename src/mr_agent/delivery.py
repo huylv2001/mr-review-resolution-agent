@@ -241,6 +241,14 @@ def _push_step(gl, store, item, cfg, wt, secrets) -> WorkItem:
     return store.transition(item, State.AWAITING_CI, "awaiting_ci")
 
 
+def _ci_required(cfg: Config, project_id: int) -> bool:
+    project = cfg.projects.get(project_id)
+    return True if project is None else project.ci_required
+
+
+NO_CI_REASON = "no CI result for the pushed commit (no pipeline ran or it was skipped); check it by hand"
+
+
 def _ci_step(gl, store, item, cfg, now, secrets, notify=None) -> WorkItem:
     if _pause_if_over(store, cfg, "usd_per_day"):
         return item
@@ -251,6 +259,7 @@ def _ci_step(gl, store, item, cfg, now, secrets, notify=None) -> WorkItem:
         return _escalate(store, item, [f"ci_failed ({status})"])
     if status == "manual":
         return _escalate(store, item, ["CI needs manual action"])
+    green = False
     if status is None:  # the pipeline may simply not exist yet right after the push
         pushed = _push_audited(store, item)
         if pushed is None:  # fail closed: start the grace period now instead of trusting a missing pipeline
@@ -258,13 +267,21 @@ def _ci_step(gl, store, item, cfg, now, secrets, notify=None) -> WorkItem:
             return item
         if (time.time() if now is None else now) - pushed["ts"] < NO_PIPELINE_GRACE_S:
             return item
-    elif status not in ("success", "skipped"):
+        # still no pipeline after the grace period: there is no CI result
+    elif status == "skipped":
+        pass  # the jobs were skipped: no CI result either
+    elif status == "success":
+        green = True
+    else:
         return item  # running / pending / anything unfinished: wait
 
     mr = gl.get_mr(item.project_id, item.mr_iid)
     if mr.state != "opened":
         return store.transition(item, State.SKIPPED, f"mr_{mr.state}")
-    trust.mark(store, item.id, "ci_green_first_try", True)
+    if green:
+        trust.mark(store, item.id, "ci_green_first_try", True)
+    elif _ci_required(cfg, item.project_id):
+        return _escalate(store, item, [NO_CI_REASON])  # never reported as green; the evidence stays unknown (NULL)
     if (stopped := _reply_and_resolve(gl, store, item, cfg, secrets)) is not None:
         return stopped
     return store.transition(item, State.DONE, "delivered")
@@ -283,7 +300,6 @@ def _reply_only_step(gl, store, item, cfg, secrets) -> WorkItem:
         return _escalate(store, item, reasons)
     if (stopped := _reply_and_resolve(gl, store, item, cfg, secrets)) is not None:
         return stopped
-    trust.mark(store, item.id, "ci_green_first_try", True)  # no CI applies to a reply (like R16)
     store.transition(item, State.DELIVERED, "replied")
     return store.transition(item, State.DONE, "delivered")
 

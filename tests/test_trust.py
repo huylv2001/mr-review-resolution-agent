@@ -18,7 +18,8 @@ def fill(store, n, start_id=1, mrs=3, t0=T0, step=60.0, ci=True, cat=CAT):
     for i in range(n):
         item = start_id + i
         trust.record(store, item, cat, True, f"mr{i % mrs}", now=t0 + i * step)
-        trust.mark(store, item, "ci_green_first_try", ci)
+        if ci is not None:  # None = no CI evidence at all (unknown)
+            trust.mark(store, item, "ci_green_first_try", ci)
 
 
 def test_default_level_is_1(store):
@@ -112,3 +113,15 @@ def test_l3_requires_30_days(store):
     e = trust.eligibility(store, CAT, now=start + 33 * DAY)
     assert e.eligible
     assert trust.promote(store, CAT, now=start + 33 * DAY) == 3
+
+
+def test_answer_question_can_be_promoted_without_ci_data(store):
+    fill(store, 20, cat="answer_question", ci=None)  # a reply has no CI to run
+    e = trust.eligibility(store, "answer_question", now=T0 + DAY)
+    assert e.eligible and e.missing == []
+
+
+def test_a_code_category_still_needs_ci_data(store):
+    fill(store, 20, ci=None)
+    e = trust.eligibility(store, CAT, now=T0 + DAY)
+    assert not e.eligible and any("CI" in m for m in e.missing)

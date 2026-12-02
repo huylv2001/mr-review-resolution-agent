@@ -47,6 +47,7 @@ class ProjectConfig:
     test_cmd: str | None = None
     lint_cmd: str | None = None
     policy_overrides: dict = field(default_factory=dict)
+    ci_required: bool = True  # False: a project without CI; its items are delivered without claiming a green pipeline
     ui_verify: UiVerifyConfig | None = None
 
     def __post_init__(self) -> None:
