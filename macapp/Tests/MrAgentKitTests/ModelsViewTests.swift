@@ -176,6 +176,22 @@ func queueJSON(_ ids: [Int], paused: String = "") -> String {
         #expect(m.banner == "Error: the agent is already running (pid 9).")
     }
 
+    @Test func testBuildUsesSavedSettingsAndShowsTheResult() async throws {
+        let runner = FakeRunner { args in
+            args[0] == "config" ? try okJSON("config")
+                : ok(#"{"ok":false,"stage":"build","sha":"abc","seconds":3.0,"message":"The build failed: no scheme"}"#)
+        }
+        let m = SetupModel(client: CLIClient(executable: fakeExe, runner: runner))
+        await m.load()
+        m.draft!.projects["129"]!.lintCmd = "edited"                       // unsaved edits: refused
+        await m.testBuild(project: 129, platform: "ios")
+        #expect(m.banner?.contains("Save your changes first") == true && !runner.calls.contains { $0.args[0] == "ui-verify" })
+        m.discard()
+        await m.testBuild(project: 129, platform: "ios")
+        #expect(runner.calls.last?.args == ["ui-verify", "--test-build", "--project", "129", "--platform", "ios", "--json"])
+        #expect(m.buildResults["129-ios"]?.ok == false && m.buildResults["129-ios"]?.message.contains("no scheme") == true && m.testingBuild == nil)
+    }
+
     @Test func setupSummarisesChangesAndSendsTheWholeDraft() async throws {
         let runner = FakeRunner { args in
             switch args[0] {

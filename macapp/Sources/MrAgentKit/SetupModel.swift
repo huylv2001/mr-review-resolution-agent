@@ -40,6 +40,9 @@ public final class SetupModel {
     public private(set) var banner: String?
     public private(set) var message: String?
     public private(set) var busy = false
+    /// Result of the last build test per "<project>-<platform>", and the one running now.
+    public private(set) var buildResults: [String: BuildTestResult] = [:]
+    public private(set) var testingBuild: String?
     private let client: CLIClient?
 
     public init(client: CLIClient?) { self.client = client }
@@ -88,5 +91,16 @@ public final class SetupModel {
         busy = true
         defer { busy = false }
         do { doctor = try await client.doctor(); banner = nil } catch { banner = error.localizedDescription }
+    }
+
+    /// Tries the SAVED build command of one platform once. Unsaved edits are not used, so it is refused while dirty.
+    public func testBuild(project: Int, platform: String) async {
+        let key = "\(project)-\(platform)"
+        guard let client, testingBuild == nil, !busy else { return }
+        guard !isDirty else { banner = "Save your changes first: the build test uses the saved settings."; return }
+        testingBuild = key
+        defer { testingBuild = nil }
+        do { buildResults[key] = try await client.testBuild(project: project, platform: platform); banner = nil }
+        catch { buildResults[key] = nil; banner = error.localizedDescription }
     }
 }

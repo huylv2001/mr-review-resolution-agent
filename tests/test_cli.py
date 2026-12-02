@@ -1085,3 +1085,27 @@ def test_ui_verify_says_so_when_the_project_has_no_ui_verify_block(home, monkeyp
     monkeypatch.setattr(cli, "verify_mr", _fake_verify([], []))
     r = invoke("ui-verify", "7")
     assert r.exit_code == 1 and "not set up" in r.output and "ui_verify" in r.output and "Nothing to verify" not in r.output
+
+
+def test_ui_verify_test_build_json_carries_ok_and_plain_exits_1_on_failure(home, monkeypatch):
+    import json as _json
+    _uv_config(1)
+    results = iter([{"ok": True, "stage": "built", "sha": "a" * 40, "seconds": 1.0, "message": "Built"},
+                    {"ok": False, "stage": "build", "sha": "a" * 40, "seconds": 1.0, "message": "The build failed: x"}])
+    calls = []
+    monkeypatch.setattr(cli, "check_build", lambda cfg, h, pid, plat: (calls.append((pid, plat)), next(results))[1])
+    r = invoke("ui-verify", "--test-build", "--platform", "ios", "--json")
+    assert r.exit_code == 0 and _json.loads(r.output)["ok"] is True and calls == [(1, "ios")]
+    r = invoke("ui-verify", "--test-build", "--platform", "ios", "--json")
+    assert r.exit_code == 0 and _json.loads(r.output)["ok"] is False and _json.loads(r.output)["stage"] == "build"
+    results2 = iter([{"ok": False, "stage": "build", "sha": "a" * 40, "seconds": 1.0, "message": "The build failed: x"}])
+    monkeypatch.setattr(cli, "check_build", lambda cfg, h, pid, plat: next(results2))
+    assert invoke("ui-verify", "--test-build", "--platform", "ios").exit_code == 1
+
+
+def test_ui_verify_test_build_is_refused_while_a_verification_runs(home, monkeypatch):
+    _uv_config(1)
+    monkeypatch.setattr(cli, "check_build", lambda *a: pytest.fail("must not build"))
+    monkeypatch.setattr(cli.Store, "evidence_running", lambda self: [object()])
+    r = invoke("ui-verify", "--test-build", "--platform", "ios")
+    assert r.exit_code == 1 and "already running" in r.output

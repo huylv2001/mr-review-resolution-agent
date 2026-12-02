@@ -155,7 +155,23 @@ struct ProjectEditor: View {
                 TextField(android ? "Device profile (e.g. pixel_6)" : "Simulator (e.g. iPhone 17 Pro)", text: p.device)
                 TextField("Build command", text: p.buildCmd)
                 TextField(android ? "APK path" : "App path", text: p.appPath)
+                buildTest(platform: android ? "android" : "ios")
                 if android { TextField("System image (system-images;android-34;google_apis;arm64-v8a)", text: Binding(get: { p.wrappedValue.image ?? "" }, set: { var v = p.wrappedValue; v.image = $0; p.wrappedValue = v })) }
+            }
+        }
+    }
+
+    private func buildTest(platform: String) -> some View {
+        let key = "\(id)-\(platform)"
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Button("Test build command") { Task { await setup.testBuild(project: Int(id) ?? 0, platform: platform) } }
+                    .disabled(setup.isDirty || setup.testingBuild != nil || setup.busy)
+                if setup.testingBuild == key { ProgressView().controlSize(.small); Text("Building… this can take minutes").font(.caption).foregroundStyle(.secondary) }
+                else if setup.isDirty { Text("Save first: it tests the saved settings").font(.caption).foregroundStyle(.secondary) }
+            }
+            if let r = setup.buildResults[key] {
+                Text(verbatim: (r.ok ? "✓ " : "✗ ") + r.message).font(.caption).foregroundStyle(r.ok ? .green : .red).textSelection(.enabled)
             }
         }
     }

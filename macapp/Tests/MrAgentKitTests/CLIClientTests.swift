@@ -42,7 +42,7 @@ import Testing
         _ = try await c.uiVerify(mr: 552, project: 129, item: 1, platform: "ios")
         #expect(r.calls.map(\.args) == [["start"], ["stop"], ["pause"], ["resume"],
                                          ["ui-verify", "552", "--project", "129", "--item", "1", "--platform", "ios"]])
-        #expect(r.calls.last!.timeout > 3600 && r.calls.first!.timeout == 60)
+        #expect(r.calls.last!.timeout > 3600 && r.calls.first!.timeout == 180)
     }
 
     @Test func applyConfigSendsTheDocumentOnStdin() async throws {

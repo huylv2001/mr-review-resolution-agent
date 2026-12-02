@@ -33,6 +33,7 @@ from mr_agent.scheduler import notify_macos, run_loop
 from mr_agent.stack import PUSHED_STATES
 from mr_agent.store import InvalidTransition, Store
 from mr_agent.ui_verify.runner import tip_sha_of, verify_mr
+from mr_agent.ui_verify.testbuild import BuildCheckRefused, check_build
 
 UI_LABEL = "⚠ UI change — needs visual check"
 FAKE_TOKEN = "fake-offline-token"
@@ -610,6 +611,8 @@ def ui_verify(
     project: int | None = typer.Option(None, "--project", help="Project id (needed when several are monitored)."),
     platform: str | None = typer.Option(None, "--platform", help="Only this platform (ios or android); default: every configured one."),
     purge: bool = typer.Option(False, "--purge", help="Delete all UI evidence and exit."),
+    test_build: bool = typer.Option(False, "--test-build", help="Only try the build command on the clone's HEAD (no MR, no agent, no tokens)."),
+    json_out: bool = typer.Option(False, "--json", help="With --test-build: machine-readable result."),
 ) -> None:
     """Build an MR's current tip once and let the agent photograph the screen of each UI item that waits for approval.
 
@@ -619,7 +622,7 @@ def ui_verify(
     if purge:
         typer.echo(f"Purged {_purge_evidence(store)} evidence directories.")
         return
-    if mr is None:
+    if mr is None and not test_build:
         fail("Give the MR number, for example `mr-agent ui-verify 597`.")
     cfg = config.load()
     if cfg is None:
@@ -628,6 +631,24 @@ def ui_verify(
         if len(cfg.projects) != 1:
             fail(f"Several projects are monitored ({', '.join(map(str, cfg.projects)) or 'none'}); pass --project ID.")
         project = next(iter(cfg.projects))
+    if test_build:
+        if platform is None:
+            fail("--test-build needs --platform (ios or android).")
+        if store.evidence_running():
+            fail("a UI verification is already running; try again when it ends.")
+        try:
+            result = check_build(cfg, config.home(), project, platform)
+        except BuildCheckRefused as e:
+            fail(str(e))
+        except (subprocess.CalledProcessError, OSError) as e:
+            fail(f"could not build: {(getattr(e, 'stderr', '') or str(e)).strip()[:300]}")
+        if json_out:
+            print_json(result)
+        else:
+            typer.echo(terminal_safe(result["message"]))
+        if not result["ok"] and not json_out:   # --json callers (the app) read "ok" from the document
+            raise typer.Exit(1)
+        return
     if not any((i.project_id, i.mr_iid) == (project, mr) for i in store.list()):
         fail(f"No items for !{mr} in project {project}.")
     try:  # SIGTERM must unwind like Ctrl-C so the build is killed and the copy and simulator are cleaned up

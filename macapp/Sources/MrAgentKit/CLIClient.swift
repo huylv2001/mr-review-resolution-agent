@@ -142,6 +142,13 @@ public final class CLIClient: @unchecked Sendable {
         return l.candidates
     }
 
+    /// A build: slow, so a long timeout (the CLI's own build timeout is an hour).
+    public func testBuild(project: Int, platform: String) async throws -> BuildTestResult {
+        let out = try await text(["ui-verify", "--test-build", "--project", String(project), "--platform", platform, "--json"], timeout: 3900)
+        do { return try JSONCoding.decoder().decode(BuildTestResult.self, from: Data(out.utf8)) }
+        catch { throw CLIError.badOutput(String(out.prefix(200))) }
+    }
+
     // Deciding (each returns the CLI's own message)
     public func approve(_ ids: [Int], replyFile: URL? = nil) async throws -> String {
         var args = ["approve"] + ids.map(String.init)

@@ -123,11 +123,8 @@ struct DetailView: View {
                     if let p = detail.policy { SectionBox(title: "Policy") { Text(verbatim: "\(p.action): \(p.reasons.joined(separator: "; "))") } }
                     if let diff = detail.diff, !diff.isEmpty {
                         SectionBox(title: "Diff") {
-                            ScrollView([.horizontal, .vertical]) {
-                                Text(verbatim: diff).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .frame(maxHeight: 220).padding(6).background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 8))
+                            ScrollView(.vertical) { DiffView(text: diff) }
+                                .frame(maxHeight: 460)
                         }
                     }
                     if !detail.evidence.isEmpty || !detail.missingEvidence.isEmpty {

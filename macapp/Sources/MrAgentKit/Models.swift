@@ -127,6 +127,15 @@ public struct CleanCandidate: Decodable, Identifiable, Equatable, Sendable {
     public let path: String
 }
 
+/// `ui-verify --test-build --json`: one try of a project's build command.
+public struct BuildTestResult: Decodable, Equatable, Sendable {
+    public let ok: Bool
+    public let stage: String
+    public let sha: String
+    public let seconds: Double
+    public let message: String
+}
+
 public struct CleanList: Decodable, Equatable, Sendable { public let candidates: [CleanCandidate] }
 
 // MARK: - Editable settings (`config show --json` / `config apply`)
