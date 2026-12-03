@@ -30,6 +30,8 @@ def notice_text(kind: str, detail: str = "", pushed: bool = False) -> str:
     elif kind == "rejected":
         body = (f"The proposed change was rejected by the MR author: {detail}. {unchanged}" if detail else
                 f"mr-agent's proposed change was rejected by the MR author. {unchanged}")
+    elif kind == "agent_skipped":
+        body = f"Skipped by mr-agent after reading the comment and the code: {detail}. Nothing was changed. Reopen this thread if you disagree."
     elif kind == "escalated":
         body = ("mr-agent did not change anything for this comment: it reads as an optional suggestion or an "
                 "unclear request, so it is waiting for the MR author to decide.")

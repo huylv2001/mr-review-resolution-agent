@@ -99,7 +99,7 @@ class MergeRequest:
 
 @dataclass
 class Plan:
-    kind: Literal["code_change", "question", "optional_suggestion", "unclear"]
+    kind: Literal["code_change", "question", "optional_suggestion", "unclear", "skip"]
     category: Category
     ui_signal: bool
     summary: str

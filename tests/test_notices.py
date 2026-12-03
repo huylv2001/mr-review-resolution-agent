@@ -203,3 +203,9 @@ def test_a_notice_for_an_item_whose_commit_is_already_pushed_does_not_claim_noth
         assert "already pushed" in text and "Nothing was changed" not in text and text.endswith(SIGNATURE)
         assert reply_violations(text) == []
     assert "Nothing was changed" in notice_text("skipped", "", pushed=False)
+
+
+def test_agent_skipped_notice_names_the_reason():
+    from mr_agent.notices import notice_text
+    t = notice_text("agent_skipped", "checked Foo.swift:12, the nil case is already guarded")
+    assert "Skipped by mr-agent" in t and "already guarded" in t

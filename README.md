@@ -254,7 +254,7 @@ Three levers, all in `config.toml`:
   `review_model` and `retry_model` explicitly to change that. A smaller model is a quality trade-off: look closely at the
   first diffs it produces before you rely on it.
 - **Skip comments that are not worth an agent call.** `ignore_authors = ["review-bot"]` drops every comment of a user;
-  `skip_patterns = ["· low\\]", "(?i)^nit:"]` drops comments whose body matches. A skipped comment creates no item and
+  `skip_patterns = ["(?i)^nit:"]` drops comments whose body matches. Do not filter on a severity label such as `· low]`: a dropped thread is resolved without anyone reading it, and a low-labelled comment can still be a real bug (the agent reads it and escalates the optional ones to you). A skipped comment creates no item and
   costs nothing; it is written once to the audit log as `filtered_comment` (see `mr-agent audit`).
 - **Limits.** `max_turns`, `limits.tokens_per_call` (default 600 000) and `limits.tokens_per_day` (default 5 000 000) cap a
   single call and a day. A call that reaches its cap is stopped.

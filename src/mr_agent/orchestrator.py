@@ -229,7 +229,25 @@ async def _plan(ctx, mr, wt, item, discussion) -> None:
         _escalate(ctx, item, "resolution agent returned no plan")
         return
     item.plan, item.category = plan, plan.category
+    if plan.kind == "skip":
+        _agent_skip(ctx, item, plan)
+        return
     ctx.store.transition(item, State.PLANNED, f"plan: {plan.kind}")
+
+
+def _agent_skip(ctx, item: WorkItem, plan) -> None:
+    """The resolution agent read the thread and the code and decided no action is needed. It must give a concrete
+    reason; without one, or if the reason cannot be posted, a person decides instead."""
+    reason = (plan.summary or "").strip()
+    text = notice_text("agent_skipped", reason)
+    if len(reason) < 20 or (reply_violations(text) + secret_scan([text], ctx.secrets())):
+        _escalate(ctx, item, "agent wanted to skip without a postable reason")
+        return
+    ctx.store.transition(item, State.SKIPPED, f"skipped by agent: {reason[:200]}")
+    ctx.store.audit("agent_skipped", {"project": item.project_id, "mr": item.mr_iid,
+                                      "discussion": item.discussion_id, "item": item.id, "reason": reason})
+    if ctx.cfg.skip_notices:
+        ctx.store.notice_add(item.project_id, item.mr_iid, item.discussion_id, "agent_skipped", item.id, text, True)
 
 
 def _reply_only(ctx, project, wt, item) -> None:
