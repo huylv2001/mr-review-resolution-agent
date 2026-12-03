@@ -325,6 +325,38 @@ def test_question_with_empty_reply_escalates(make_orch):
     assert o.item("d1").state == State.ESCALATED
 
 
+SKIP_PLAN = {"kind": "skip", "category": "other", "ui_signal": False, "steps": [], "files": [], "draft_reply": "",
+             "summary": "Read calc.py:3, add() already guards None; the comment is a style preference."}
+
+
+def test_agent_skip_with_a_reason_skips_audits_and_posts_it(make_orch):
+    o = make_orch(runner=FakeRunner(plans=[SKIP_PLAN]), skip_notices=True)
+    o.run_once()
+    item = o.item("d1")
+    assert item.state == State.SKIPPED and item.commit_sha is None
+    assert o.runner.kinds() == ["resolve"]  # no implement, no tester
+    assert [a["reason"] for a in o.audit("agent_skipped")] == [SKIP_PLAN["summary"]]
+    notices = o.store.notices_list()
+    assert [n["kind"] for n in notices] == ["agent_skipped"] and "already guards None" in notices[0]["text"]
+    assert o.remote_head() == o.base
+
+
+def test_agent_skip_posts_nothing_when_skip_notices_is_off(make_orch):
+    o = make_orch(runner=FakeRunner(plans=[SKIP_PLAN]))
+    o.run_once()
+    assert o.item("d1").state == State.SKIPPED
+    assert o.store.notices_list() == [] and len(o.audit("agent_skipped")) == 1
+
+
+@pytest.mark.parametrize("summary", ["", "not needed", "ask @someone to look"])
+def test_agent_skip_without_a_postable_reason_escalates(make_orch, summary):
+    o = make_orch(runner=FakeRunner(plans=[{**SKIP_PLAN, "summary": summary}]), skip_notices=True)
+    o.run_once()
+    assert o.item("d1").state == State.ESCALATED
+    assert o.audit("agent_skipped") == [] and [n["kind"] for n in o.store.notices_list()] == ["escalated"]
+    assert o.item("d1").plan.kind == "unclear"  # `mr-agent skip` / `implement` still work on it
+
+
 # --- carry 10: budget ---
 
 def test_daily_budget_pauses(orch):

@@ -241,6 +241,7 @@ def _agent_skip(ctx, item: WorkItem, plan) -> None:
     reason = (plan.summary or "").strip()
     text = notice_text("agent_skipped", reason)
     if len(reason) < 20 or (reply_violations(text) + secret_scan([text], ctx.secrets())):
+        plan.kind = "unclear"  # a person decides: the escalated-item commands (skip, implement) know this kind
         _escalate(ctx, item, "agent wanted to skip without a postable reason")
         return
     ctx.store.transition(item, State.SKIPPED, f"skipped by agent: {reason[:200]}")
