@@ -14,7 +14,7 @@ struct CleanupView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Banner(text: model.banner)
                 if let m = model.message { Text(verbatim: m).foregroundStyle(.green) }
-                Text("Worktrees of merge requests whose items are all finished. Nothing is deleted until you approve it here; a worktree with unsaved work is kept.")
+                Text("Worktrees of merge requests whose items are all finished, build copies a crashed UI check left behind, and the rebuildable part of the build cache (downloaded packages are kept). Nothing is deleted until you approve it here; a worktree with unsaved work is kept.")
                     .foregroundStyle(.secondary)
                 if model.items.isEmpty {
                     Text("Nothing to clean 🎉").foregroundStyle(.secondary).padding(.vertical, 20)
@@ -29,7 +29,7 @@ struct CleanupView: View {
                         HStack(alignment: .top) {
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack {
-                                    Text("!\(c.mrIid)").bold()
+                                    Text(verbatim: c.title).bold()
                                     Text(size(c.bytes))
                                     Text(c.kind).font(.caption2).padding(.horizontal, 5).background(.quaternary, in: .capsule)
                                     Text(verbatim: c.states.sorted(by: { $0.key < $1.key }).map { "\($0.value) \($0.key)" }.joined(separator: ", "))

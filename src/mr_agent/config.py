@@ -12,7 +12,7 @@ import tomli_w
 
 PLATFORMS = ("ios", "android")
 _IMAGE_ID = re.compile(r"^system-images;android-[\w.]+;[\w-]+;[\w-]+$")
-_TARGET_FIELDS = ("app_id", "device", "build_cmd", "app_path", "image")
+_TARGET_FIELDS = ("app_id", "device", "build_cmd", "app_path", "image", "prepare_cmd")
 
 
 @dataclass
@@ -23,6 +23,10 @@ class PlatformTarget:
     build_cmd: str = ""
     app_path: str = ""               # where build_cmd leaves the .app / .apk, relative to the build copy
     image: str = ""                  # android only: an installed system-images;android-<api>;<variant>;<abi> id
+    # Optional: runs in the build copy BEFORE the sandboxed build, without the sandbox (so with network and your git
+    # credentials) to fetch dependencies, e.g. `xcodebuild -resolvePackageDependencies ...`. It executes dependency
+    # manifests of the MR, so set it only for projects you trust. Edit it in config.toml; the app does not show it.
+    prepare_cmd: str = ""
 
 
 @dataclass
@@ -36,6 +40,7 @@ class UiVerifyConfig:
     build_cmd: str = ""
     app_path: str = ""               # where build_cmd leaves the .app, relative to the build copy
     image: str = ""                  # flat form, android only
+    prepare_cmd: str = ""            # flat form: see PlatformTarget.prepare_cmd
     baseline: str = "after_only"
     build_timeout_s: int = 3600
     timeout_s: int = 900

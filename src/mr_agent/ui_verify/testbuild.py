@@ -10,7 +10,7 @@ from typing import Callable
 
 from mr_agent import worktree as wtm
 from mr_agent.config import Config
-from mr_agent.ui_verify.build import find_artifact, make_build_copy, remove_build_copy, run_build
+from mr_agent.ui_verify.build import find_artifact, make_build_copy, remove_build_copy, run_build, run_prepare
 
 
 class BuildCheckRefused(Exception):
@@ -18,7 +18,8 @@ class BuildCheckRefused(Exception):
 
 
 def check_build(cfg: Config, home: Path, project_id: int, platform: str,
-                build: Callable[..., tuple[bool, str]] = run_build) -> dict:
+                build: Callable[..., tuple[bool, str]] = run_build,
+                prepare: Callable[..., tuple[bool, str]] = run_prepare) -> dict:
     project = cfg.projects.get(project_id)
     uv = project.ui_verify if project else None
     if uv is None or not uv.enabled:
@@ -36,6 +37,11 @@ def check_build(cfg: Config, home: Path, project_id: int, platform: str,
     started = time.monotonic()
     try:
         make_build_copy(clone, sha, copy)
+        if target.prepare_cmd:
+            ok, tail = prepare(copy, target.prepare_cmd, build_dir, sha, target.device, uv.build_timeout_s)
+            if not ok:
+                return {"ok": False, "stage": "prepare", "sha": sha, "seconds": round(time.monotonic() - started, 1),
+                        "message": f"The prepare command failed: {tail.strip()[-600:]}"}
         ok, tail = build(copy, target.build_cmd, build_dir, sha, target.device, uv.build_timeout_s)
         found = ok and find_artifact(copy, target.app_path) is not None
     finally:

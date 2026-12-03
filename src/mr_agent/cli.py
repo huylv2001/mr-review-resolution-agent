@@ -585,7 +585,8 @@ def clean(ids: list[str] = typer.Argument(None, metavar="[ID...]", help="Worktre
         return
     for c in found:
         states = ", ".join(f"{n} {s}" for s, n in c.states.items()) or "no items"
-        typer.echo(f"{c.id}  !{c.mr_iid}  {_mb(c.bytes)}  {c.kind} ({states})")
+        label = f"!{c.mr_iid}" if c.kind in ("finished", "orphan") else f"project {c.project_id}"
+        typer.echo(f"{c.id}  {label}  {_mb(c.bytes)}  {c.kind} ({states})")
         if not c.safe:
             typer.echo(f"  kept: {c.reason}")
         elif typer.confirm(f"  Delete {c.path}?", default=False):

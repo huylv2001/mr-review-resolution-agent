@@ -23,7 +23,7 @@ from mr_agent.models import Evidence, State, WorkItem
 from mr_agent.store import Store
 from mr_agent.ui_verify.agent import UiTarget, verify_screens
 from mr_agent.ui_verify import build as _build
-from mr_agent.ui_verify.build import find_artifact, make_build_copy, remove_build_copy, run_build
+from mr_agent.ui_verify.build import find_artifact, make_build_copy, remove_build_copy, run_build, run_prepare
 from mr_agent.ui_verify.android import AndroidEmulator, image_installed, missing_sdk_tools, sdk_root
 from mr_agent.ui_verify.device import Device, DeviceUnavailable, IosSimulator
 from mr_agent.ui_verify.paths import evidence_dir
@@ -125,7 +125,8 @@ async def verify_mr(
     store: Store, cfg: Config, agent_runner: AgentRunner, home: Path, project_id: int, mr_iid: int, *,
     platform: str | None = None, item_ids: list[int] | None = None, now: Callable[[], float] = time.time,
     make_device: Callable[[int, str, PlatformTarget], Device] = _default_device,
-    build: Callable[..., tuple[bool, str]] = run_build, alive: Callable[[int], bool] = _pid_alive,
+    build: Callable[..., tuple[bool, str]] = run_build, prepare: Callable[..., tuple[bool, str]] = run_prepare,
+    alive: Callable[[int], bool] = _pid_alive,
     which: Callable[[str], str | None] = shutil.which, sdk_missing: Callable[[], list[str]] = missing_sdk_tools,
     image_installed: Callable[[str], bool] = image_installed,
 ) -> list[Evidence]:
@@ -223,6 +224,11 @@ async def verify_mr(
         await asyncio.to_thread(make_build_copy, clone, tip, copy)
         build_dir = home / "ui-build-cache" / str(project_id)
         build_dir.mkdir(parents=True, exist_ok=True)
+        if ptarget.prepare_cmd:
+            ok, tail = await asyncio.to_thread(prepare, copy, ptarget.prepare_cmd, build_dir, tip, ptarget.device, uv.build_timeout_s)
+            if not ok:
+                fail_rest("error", f"prepare failed: {tail.strip()[-200:]}")
+                return
         ok, tail = await asyncio.to_thread(build, copy, ptarget.build_cmd, build_dir, tip, ptarget.device, uv.build_timeout_s)
         if not ok:
             fail_rest("error", f"build failed: {tail.strip()[-200:]}")

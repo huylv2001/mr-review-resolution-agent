@@ -82,10 +82,12 @@ def _ui_verify(old: UiVerifyConfig | None, d: dict, where: str) -> UiVerifyConfi
             continue
         t = _only(t, fields, f"{where}.{plat}")
         targets[plat] = PlatformTarget(**{f: _str(t.get(f, ""), f"{where}.{plat}.{f}") for f in fields})
+        if old is not None and plat in old.targets:   # not editable here: kept as it is, never wiped by a save
+            targets[plat].prepare_cmd = old.targets[plat].prepare_cmd
     enabled, auto = _bool(d.get("enabled", False), f"{where}.enabled"), _bool(d.get("auto", False), f"{where}.auto")
     if old is None and not targets and not enabled and not auto:
         return None
-    flat_cleared = dict(app_id="", device="", build_cmd="", app_path="", image="")
+    flat_cleared = dict(app_id="", device="", build_cmd="", app_path="", image="", prepare_cmd="")
     uv = replace(old or UiVerifyConfig(), enabled=enabled, auto=auto, targets=targets, **flat_cleared)
     uv.validate()
     return uv

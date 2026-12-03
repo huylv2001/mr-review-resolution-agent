@@ -95,6 +95,34 @@ def run_build(copy: Path, cmd: str, build_dir: Path, sha: str, device: str, time
     return proc.returncode == 0, tail
 
 
+def run_prepare(copy: Path, cmd: str, build_dir: Path, sha: str, device: str, timeout_s: int) -> tuple[bool, str]:
+    """Run the project's `prepare_cmd` in `copy` WITHOUT the sandbox, so it can use the network and the user's git
+    credentials to fetch dependencies. It gets the validation environment (no model credentials, no SSH/GPG agent) and
+    the same MR_AGENT_* variables as the build. Returns (ok, last 2000 characters of output)."""
+    env = {**validation_env(), "MR_AGENT_SHA": sha, "MR_AGENT_DEVICE": device, "MR_AGENT_BUILD_DIR": str(build_dir)}
+    with tempfile.TemporaryFile() as out:
+        proc = subprocess.Popen(["/bin/sh", "-c", cmd], cwd=copy, env=env, stdout=out, stderr=subprocess.STDOUT,
+                                start_new_session=True)
+        with _LOCK:
+            _RUNNING.add(proc)
+        try:
+            proc.wait(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+            return False, f"timed out after {timeout_s}s"
+        finally:
+            with _LOCK:
+                _RUNNING.discard(proc)
+        size = out.seek(0, os.SEEK_END)
+        out.seek(max(0, size - 4 * TAIL_CHARS))
+        tail = out.read().decode("utf-8", "replace")[-TAIL_CHARS:]
+    return proc.returncode == 0, tail
+
+
 def find_artifact(copy: Path, app_path: str) -> Path | None:
     """`copy / app_path` if it exists and stays inside `copy` once symlinks are resolved; else None."""
     if not app_path or os.path.isabs(app_path):

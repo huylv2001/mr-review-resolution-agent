@@ -126,7 +126,15 @@ public struct CleanCandidate: Decodable, Identifiable, Equatable, Sendable {
     public let id: String
     public let projectId: Int
     public let mrIid: Int
-    public let kind: String      // finished | orphan
+    public let kind: String      // finished | orphan | build_copy | build_cache
+    /// What to call it in a list: the MR for a worktree, otherwise what the leftover is.
+    public var title: String {
+        switch kind {
+        case "build_copy": return "Leftover build copy"
+        case "build_cache": return "Build cache (project \(projectId))"
+        default: return "!\(mrIid)"
+        }
+    }
     public let bytes: Int
     public let states: [String: Int]
     public let safe: Bool

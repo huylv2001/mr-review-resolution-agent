@@ -312,3 +312,60 @@ def test_a_notify_that_raises_leaves_the_set_unannounced(orch):
     orch.ctx.notify = ok_notify
     announce_cleanup(orch.ctx, min_interval=0)
     assert len(cleanup_notes(orch)) == 1
+
+
+# --- the UI verifier's leftovers ---
+
+SHA = "a" * 40
+
+
+def test_a_leftover_build_copy_is_listed_and_removed_with_its_worktree_registration(env, monkeypatch):
+    home, clone, store, cfg = env
+    monkeypatch.setattr(clean, "_verifier_busy", lambda s: "")
+    copy = home / "ui-build" / "129" / "ios" / SHA
+    git(clone, "worktree", "add", "--detach", str(copy), "HEAD")
+    c = next(c for c in clean.candidates(store, cfg, home) if c.kind == "build_copy")
+    assert c.id == f"copy:129/ios/{SHA}" and c.safe
+    clean.delete(store, cfg, home, c.id)
+    assert not copy.exists() and str(copy) not in git(clone, "worktree", "list")
+
+
+def test_the_build_cache_keeps_the_fetched_packages_and_drops_the_rest(env, monkeypatch):
+    home, clone, store, cfg = env
+    monkeypatch.setattr(clean, "_verifier_busy", lambda s: "")
+    cache = home / "ui-build-cache" / "129"
+    for sub in ("SourcePackages/checkouts/x", "Build/Products", "ModuleCache.noindex"):
+        (cache / sub).mkdir(parents=True)
+        (cache / sub / "f.bin").write_bytes(b"x" * 8192)
+    c = next(c for c in clean.candidates(store, cfg, home) if c.kind == "build_cache")
+    assert c.id == "cache:129" and c.safe and c.bytes >= 16384          # only the part that rebuilds is counted
+    clean.delete(store, cfg, home, "cache:129")
+    assert (cache / "SourcePackages/checkouts/x/f.bin").exists()
+    assert not (cache / "Build").exists() and not (cache / "ModuleCache.noindex").exists()
+    assert not any(c.kind == "build_cache" for c in clean.candidates(store, cfg, home))
+
+
+def test_nothing_of_the_verifier_is_touched_while_it_runs(env, monkeypatch):
+    home, clone, store, cfg = env
+    (home / "ui-build-cache" / "129" / "Build").mkdir(parents=True)
+    ((home / "ui-build-cache" / "129" / "Build") / "f").write_bytes(b"x" * 4096)
+    monkeypatch.setattr(clean, "_verifier_busy", lambda s: "a UI verification is running")
+    c = next(c for c in clean.candidates(store, cfg, home) if c.kind == "build_cache")
+    assert not c.safe and "running" in c.reason
+    with pytest.raises(clean.CleanRefused, match="running"):
+        clean.delete(store, cfg, home, "cache:129")
+    assert (home / "ui-build-cache" / "129" / "Build" / "f").exists()
+
+
+def test_a_link_inside_the_cache_is_never_followed(env, monkeypatch, tmp_path):
+    home, clone, store, cfg = env
+    monkeypatch.setattr(clean, "_verifier_busy", lambda s: "")
+    outside = tmp_path / "precious"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep")
+    cache = home / "ui-build-cache" / "129"
+    (cache / "Build").mkdir(parents=True)
+    (cache / "Build" / "f").write_bytes(b"x" * 4096)
+    (cache / "Index.noindex").symlink_to(outside)
+    clean.delete(store, cfg, home, "cache:129")
+    assert (outside / "keep.txt").read_text() == "keep"
