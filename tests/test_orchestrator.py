@@ -329,23 +329,44 @@ SKIP_PLAN = {"kind": "skip", "category": "other", "ui_signal": False, "steps": [
              "summary": "Read calc.py:3, add() already guards None; the comment is a style preference."}
 
 
-def test_agent_skip_with_a_reason_skips_audits_and_posts_it(make_orch):
+def test_agent_skip_waits_for_approval_at_level_1(make_orch):
     o = make_orch(runner=FakeRunner(plans=[SKIP_PLAN]), skip_notices=True)
     o.run_once()
     item = o.item("d1")
-    assert item.state == State.SKIPPED and item.commit_sha is None
+    assert item.state == State.AWAITING_APPROVAL and item.commit_sha is None
     assert o.runner.kinds() == ["resolve"]  # no implement, no tester
+    assert item.category == Category.skip and "already guards None" in item.plan.draft_reply
+    assert o.gl.calls == [] and o.store.notices_list() == []  # nothing posted or resolved, nothing queued
     assert [a["reason"] for a in o.audit("agent_skipped")] == [SKIP_PLAN["summary"]]
-    notices = o.store.notices_list()
-    assert [n["kind"] for n in notices] == ["agent_skipped"] and "already guards None" in notices[0]["text"]
-    assert o.remote_head() == o.base
+    assert "trust level 1 for skip" in o.reasons(item.id)[-1]
+    delivery.approve(o.store, item, None, o.wt)
+    o.run_once()
+    assert o.item("d1").state == State.DONE
+    assert [c[0] for c in o.gl.calls] == ["reply", "resolve"]
+    assert o.remote_head() == o.base and o.audit("push") == []
+
+
+def test_agent_skip_is_delivered_at_level_2(make_orch):
+    o = make_orch(runner=FakeRunner(plans=[SKIP_PLAN]), skip_notices=True)
+    set_level(o.store, "skip", 2)
+    o.run_once()
+    assert o.item("d1").state == State.DONE and [c[0] for c in o.gl.calls] == ["reply", "resolve"]
+    assert len(o.audit("auto_deliver")) == 1 and o.store.notices_list() == []
+
+
+def test_agent_skip_ignores_the_models_category(make_orch):
+    o = make_orch(runner=FakeRunner(plans=[{**SKIP_PLAN, "category": "null_check"}]), skip_notices=True)
+    set_level(o.store, "null_check", 3)  # another category's trust must not carry over
+    o.run_once()
+    item = o.item("d1")
+    assert item.state == State.AWAITING_APPROVAL and item.category == Category.skip and o.gl.calls == []
 
 
 def test_agent_skip_posts_nothing_when_skip_notices_is_off(make_orch):
     o = make_orch(runner=FakeRunner(plans=[SKIP_PLAN]))
     o.run_once()
     assert o.item("d1").state == State.SKIPPED
-    assert o.store.notices_list() == [] and len(o.audit("agent_skipped")) == 1
+    assert o.store.notices_list() == [] and len(o.audit("agent_skipped")) == 1 and o.gl.calls == []
 
 
 @pytest.mark.parametrize("summary", ["", "not needed", "ask @someone to look"])

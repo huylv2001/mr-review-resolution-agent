@@ -23,7 +23,7 @@ from mr_agent.guards.diff_checks import reply_violations
 from mr_agent.guards.secret_scan import added_lines, delivery_secrets, secret_scan
 from mr_agent.notices import notice_text
 from mr_agent.owner import owner_id
-from mr_agent.models import TERMINAL, Discussion, MergeRequest, State, ValidationReport, WorkItem
+from mr_agent.models import TERMINAL, Category, Discussion, MergeRequest, State, ValidationReport, WorkItem
 from mr_agent.store import Store
 from mr_agent.ui_verify import retention
 from mr_agent.validation import (ValidationSandboxUnavailable, build_report, configured_checks, regression_report,
@@ -229,26 +229,34 @@ async def _plan(ctx, mr, wt, item, discussion) -> None:
         _escalate(ctx, item, "resolution agent returned no plan")
         return
     item.plan, item.category = plan, plan.category
-    if plan.kind == "skip":
-        _agent_skip(ctx, item, plan)
+    if plan.kind == "skip" and not _agent_skip(ctx, item, plan):
         return
     ctx.store.transition(item, State.PLANNED, f"plan: {plan.kind}")
 
 
-def _agent_skip(ctx, item: WorkItem, plan) -> None:
+def _agent_skip(ctx, item: WorkItem, plan) -> bool:
     """The resolution agent read the thread and the code and decided no action is needed. It must give a concrete
-    reason; without one, or if the reason cannot be posted, a person decides instead."""
+    reason; without one, or if the reason cannot be posted, a person decides instead.
+
+    Without `skip_notices` nothing reaches GitLab: the item is SKIPPED here (returns False). With it, the reason is a
+    model-written reply: the item becomes a reply-only item in the `skip` trust category (returns True), so
+    `policy.decide` asks for approval, or delivers it once `skip` has earned trust level 2."""
     reason = (plan.summary or "").strip()
     text = notice_text("agent_skipped", reason)
     if len(reason) < 20 or (reply_violations(text) + secret_scan([text], ctx.secrets())):
         plan.kind = "unclear"  # a person decides: the escalated-item commands (skip, implement) know this kind
         _escalate(ctx, item, "agent wanted to skip without a postable reason")
-        return
-    ctx.store.transition(item, State.SKIPPED, f"skipped by agent: {reason[:200]}")
-    ctx.store.audit("agent_skipped", {"project": item.project_id, "mr": item.mr_iid,
-                                      "discussion": item.discussion_id, "item": item.id, "reason": reason})
-    if ctx.cfg.skip_notices:
-        ctx.store.notice_add(item.project_id, item.mr_iid, item.discussion_id, "agent_skipped", item.id, text, True)
+        return False
+    audit = {"project": item.project_id, "mr": item.mr_iid, "discussion": item.discussion_id, "item": item.id,
+             "reason": reason}
+    if not ctx.cfg.skip_notices:
+        ctx.store.transition(item, State.SKIPPED, f"skipped by agent: {reason[:200]}")
+        ctx.store.audit("agent_skipped", audit)
+        return False
+    plan.category = item.category = Category.skip  # never the model's choice: it must not borrow another category's trust
+    plan.files, plan.steps, plan.draft_reply = [], [], text
+    ctx.store.audit("agent_skipped", audit)
+    return True
 
 
 def _reply_only(ctx, project, wt, item) -> None:
