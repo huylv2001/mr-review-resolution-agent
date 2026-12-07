@@ -1109,3 +1109,17 @@ def test_ui_verify_test_build_is_refused_while_a_verification_runs(home, monkeyp
     monkeypatch.setattr(cli.Store, "evidence_running", lambda self: [object()])
     r = invoke("ui-verify", "--test-build", "--platform", "ios")
     assert r.exit_code == 1 and "already running" in r.output
+
+
+def test_reject_of_a_proposed_skip_posts_nothing_and_escalates(home):
+    store, item = new_item(home, kind="skip", category=Category.skip, draft="reason")
+    _notices_on(home)
+    trust._set_level(store, "skip", 2, 1.0, "trust_promote", {})
+    r = invoke("reject", str(item.id), "--note", "this one matters")
+    assert r.exit_code == 0, r.output
+    got = store.get(item.id)
+    assert got.state == State.ESCALATED and got.plan.kind == "unclear"
+    assert store.notices_list() == [] and trust.level(store, "skip") == 1
+    r = invoke("implement", str(item.id))  # a person can still decide: implement it anyway
+    assert r.exit_code == 0, r.output
+    assert store.get(item.id).state == State.PLANNED

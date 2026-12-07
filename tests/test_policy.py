@@ -127,3 +127,38 @@ def test_ui_and_other_keep_their_own_reasons_first():
     assert "UI change" in ui.reasons[0]
     other = decide(plan(category=Category.other), report(checks_run=[]), CFG, 3, 0)
     assert "other" in other.reasons[0]
+
+
+def skip_plan(category=Category.skip, files=None):
+    return Plan(kind="skip", category=category, ui_signal=False, summary="s" * 30, steps=[],
+                files=files or [], draft_reply="reason")
+
+
+def test_skip_needs_approval_below_level_2():
+    d = decide(skip_plan(), report(lines_changed=0, files_changed=[]), CFG, 1, 0)
+    assert d.action == "require_approval" and "skip" in d.reasons[0]
+
+
+def test_skip_is_delivered_from_level_2():
+    d = decide(skip_plan(), report(lines_changed=0, files_changed=[]), CFG, 2, 0)
+    assert d.action == "auto_deliver"
+
+
+def test_skip_with_violations_escalates():
+    r = report(lines_changed=0, files_changed=[], violations=["reply mentions someone"])
+    assert decide(skip_plan(), r, CFG, 3, 0).action == "escalate"
+
+
+def test_skip_with_a_code_category_is_inconsistent():
+    d = decide(skip_plan(category=Category.rename_typo), report(lines_changed=0, files_changed=[]), CFG, 3, 0)
+    assert d.action == "escalate" and "inconsistent" in d.reasons[0]
+
+
+def test_code_change_with_the_skip_category_is_inconsistent():
+    d = decide(plan(category=Category.skip), report(), CFG, 3, 0)
+    assert d.action == "escalate" and "inconsistent" in d.reasons[0]
+
+
+def test_trust_category_of_a_skip_is_skip():
+    from mr_agent.policy import trust_category
+    assert trust_category(skip_plan(category=Category.other)) == Category.skip

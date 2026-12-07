@@ -43,6 +43,7 @@ Claude runs through the [Claude Agent SDK](https://code.claude.com/docs/en/agent
 | `question` | a draft answer is prepared, no code change; goes through approval |
 | `optional_suggestion` | escalated to you: `implement` it, `reply` instead, or `skip` |
 | `unclear` | escalated to you; the agent never asks the reviewer by itself |
+| `skip` | the agent read the comment and the code and sees nothing to do. Without `skip_notices` the item is `SKIPPED` and nothing is posted. With it, its reason is a draft reply in the `skip` trust category: it waits for your approval, and is posted and resolved on its own only once `skip` reaches trust level 2 |
 
 ### Item states
 
@@ -167,7 +168,7 @@ While something waits for you, nothing touches GitLab: the branch, patch and dra
 | `mr-agent queue` | Items awaiting approval or escalated: id, MR, state, category, reason. Items touching UI are flagged `⚠ UI change — needs visual check` |
 | `mr-agent show ID` | Reviewer comment, plan, checks, reviewer notes, violations, diff, policy reasons, draft reply, commit |
 | `mr-agent approve ID... [--edit-reply]` | Approve the validated commit and reply of one or more items (`mr-agent approve 4 5 6`; one that cannot be approved is reported and skipped, the rest go through). `--edit-reply` opens `$EDITOR` and takes a single ID. Only for `AWAITING_APPROVAL` |
-| `mr-agent reject ID [--note TEXT]` | Reject (final), drop its unpushed commit, demote the category one trust level. With `skip_notices` the note is posted on the thread and the thread resolved |
+| `mr-agent reject ID [--note TEXT]` | Reject (final), drop its unpushed commit, demote the category one trust level. With `skip_notices` the note is posted on the thread and the thread resolved. Rejecting an agent's proposed skip posts nothing: the item is escalated and `skip` is demoted |
 | `mr-agent retry ID --guidance TEXT` | Plan again from `TRIAGED` with your hint (attempts reset to 0); drops its unpushed commit |
 | `mr-agent implement ID` | For an escalated `optional_suggestion` or `unclear` item: treat it as a `code_change` |
 | `mr-agent reply ID` | Answer in the thread and resolve it without code changes; opens `$EDITOR` on the reply |
@@ -271,13 +272,15 @@ short reason on the thread, so the reviewer knows it was seen:
 | a comment dropped by `ignore_authors` or `skip_patterns` | a fixed sentence naming the rule | yes |
 | `mr-agent skip ID [--note TEXT]` | your note, or a default reason | yes |
 | `mr-agent reject ID [--note TEXT]` | your note, or a default reason | yes |
+| the agent skips a comment itself (`skip`) | the agent's own reason, after your approval (or at `skip` trust level 2) | yes, on delivery |
 | an optional suggestion or unclear comment that is escalated | "waiting for the MR author to decide" | no (it is still open work) |
 
 Notes:
 
 - It is **off by default**, because it posts to GitLab without a per-comment approval. For skip and reject the approval is
   your own command; for filtered and escalated comments it is the setting itself. Every text is a fixed template plus
-  your own note, never model output, signed like any reply.
+  your own note, signed like any reply. The one model-written text is the reason of an agent skip, and it goes through
+  the trust ladder (the `skip` category) like any other reply: approval first, automatic only at level 2.
 - `skip` now **resolves** the thread, so a reviewer who disagrees has to reopen it.
 - Posting happens on the next pass of `mr-agent run`: not while paused, within `limits.reply_per_day` (shared with
   normal replies), only into threads that still exist and are open, and never twice. A note with an `@mention`, a

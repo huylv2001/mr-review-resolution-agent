@@ -435,10 +435,20 @@ def _discard_commit(store: Store, item: WorkItem) -> None:
 @locked
 def reject(item_id: int = typer.Argument(..., metavar="ID"),
            note: str = typer.Option("", "--note", help="The reason; posted on the thread when skip_notices is on.")) -> None:
-    """Reject the work: drop its commit and demote the category one trust level."""
+    """Reject the work: drop its commit and demote the category one trust level.
+
+    Rejecting an agent's proposed skip posts nothing: the item is escalated instead."""
     store = open_store()
     item = get_item(store, item_id)
     _require_move(item, State.REJECTED)
+    if item.plan is not None and item.plan.kind == "skip":
+        # "Do not skip this": nothing is posted (the proposed reason was never sent); a person decides what to do next
+        item.plan.kind = "unclear"
+        _move(store, item, State.ESCALATED, f"agent skip rejected: {note}" if note else "agent skip rejected")
+        store.audit("reject", {"item": item.id, "note": note})
+        trust.demote(store, str(Category.skip), "rejected", notify=typer.echo)
+        typer.echo(f"Item {item.id}: the proposed skip was rejected; it is escalated (`implement` or `skip` decide it).")
+        return
     text = _notice_for(store, item, "rejected", note)
     _discard_commit(store, item)
     _move(store, item, State.REJECTED, f"rejected: {note}" if note else "rejected")

@@ -7,7 +7,9 @@ CODE_CATEGORIES = {Category.rename_typo, Category.null_check, Category.add_test,
 
 
 def trust_category(plan: Plan) -> Category:
-    """The category whose trust level governs the plan: a question is always answer_question."""
+    """The category whose trust level governs the plan: a question is always answer_question, a skip is always skip."""
+    if plan.kind == "skip":
+        return Category.skip
     return Category.answer_question if plan.kind == "question" else plan.category
 
 
@@ -17,8 +19,9 @@ def decide(plan: Plan, report: ValidationReport, cfg: PolicyConfig, level: int, 
     def out(action: str, *reasons: str) -> Decision:
         return Decision(action=action, reasons=list(reasons), ui_change=ui)
 
-    if (plan.kind == "code_change" and plan.category == Category.answer_question
-            or plan.kind == "question" and plan.category in CODE_CATEGORIES):
+    if (plan.kind == "code_change" and plan.category in (Category.answer_question, Category.skip)
+            or plan.kind == "question" and plan.category in CODE_CATEGORIES
+            or plan.kind == "skip" and plan.category != Category.skip):
         return out("escalate", f"inconsistent plan: {plan.kind} with category {str(plan.category)}")
     if report.violations:
         return out("escalate", *report.violations)
@@ -45,6 +48,10 @@ def decide(plan: Plan, report: ValidationReport, cfg: PolicyConfig, level: int, 
     if plan.kind == "code_change" and cfg.require_checks and report.checks_run == []:
         return out("require_approval", "no lint/build/test command is configured for this project: "
                                        "nothing verified the change")
+    if plan.kind == "skip":  # a model-written reason: posted only after approval, or once `skip` earned level 2
+        if level < 2:
+            return out("require_approval", f"trust level {level} for skip")
+        return out("auto_deliver", f"trust level {level} for skip")
     if level < 2:
         return out("require_approval", f"trust level {level} for {plan.category.value}")
     if plan.kind == "question" and level < 3:
