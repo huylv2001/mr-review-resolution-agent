@@ -185,3 +185,9 @@ def test_a_database_without_the_source_column_is_migrated(store):
     assert e.stats["streak"] == 1 and _source(store, 1) == "human"
     trust.record(store, 2, CAT, True, "mr2", now=T0 + 5, source="auto")  # and the new column is writable
     assert _source(store, 2) == "auto"
+
+
+def test_skip_can_be_promoted_without_ci_data(store):
+    fill(store, 20, cat="skip", ci=None)  # a skip is a reply: there is no CI to run
+    e = trust.eligibility(store, "skip", now=T0 + DAY)
+    assert e.eligible and e.missing == []

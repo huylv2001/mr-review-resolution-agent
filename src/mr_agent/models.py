@@ -49,6 +49,7 @@ class Category(StrEnum):
     add_test = "add_test"
     small_refactor = "small_refactor"
     answer_question = "answer_question"
+    skip = "skip"  # an agent skip is never a model answer (the plan schema omits it); the orchestrator assigns it
     other = "other"
 
 

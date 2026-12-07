@@ -131,7 +131,7 @@ def eligibility(store: Store, category: str, now: float | None = None) -> Eligib
         missing.append(f"{need_days - span_days:.1f} more days (need {need_days} days across tasks)")
     if recent_flags:
         missing.append(f"{recent_flags} reopen/revert within 14 days (need 0)")
-    if category != "answer_question" and (ci_rate is None or ci_rate < MIN_CI_RATE):  # a reply has no CI to run
+    if category not in ("answer_question", "skip") and (ci_rate is None or ci_rate < MIN_CI_RATE):  # a reply has no CI to run
         have = "no CI data" if ci_rate is None else f"{ci_rate:.0%}"
         missing.append(f"first-try green CI rate >= {MIN_CI_RATE:.0%} (have {have})")
     stats = {"streak": len(streak), "mrs": mrs, "span_days": span_days, "ci_green_rate": ci_rate,
