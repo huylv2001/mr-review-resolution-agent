@@ -158,12 +158,17 @@ class Config:
         return getattr(self, f"{role}_model") or self.model
 
     def validate(self) -> None:
+        if isinstance(self.autonomy_level, bool) or self.autonomy_level not in (1, 2):
+            raise ValueError(f"autonomy_level must be 1 or 2 (got {self.autonomy_level!r}); level 3 is only earned per category")
         for pattern in self.skip_patterns:
             try:
                 re.compile(pattern)
             except re.error as e:
                 raise ValueError(f"skip_patterns: {pattern!r} is not a valid regular expression ({e})") from e
     skip_notices: bool = False  # post a short reason on threads the agent does not act on (see notices.py)
+    # Starting trust level of every category with no stored level: 1 = each delivery waits for approval (default),
+    # 2 = categories may be auto-delivered without 20 approved items first. A demotion still sticks (see trust.level).
+    autonomy_level: int = 1
     auto_rebase: bool = False  # rebase an idle MR that GitLab says needs it (through GitLab's rebase API)
     owner_username: str | None = None  # whose MRs to work on when the token is a bot's (I7)
 

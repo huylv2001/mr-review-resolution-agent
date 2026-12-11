@@ -995,3 +995,18 @@ def test_a_reply_only_report_has_no_checks_run(make_orch):
     o = make_orch(runner=FakeRunner(plans=[plan]))
     o.run_once()
     assert o.item("d1").report.checks_run is None  # not applicable to a reply
+
+
+def test_autonomy_level_2_auto_delivers_without_stored_trust(make_orch):
+    o = make_orch(autonomy_level=2)
+    o.run_once()
+    item = o.item("d1")
+    assert item.state == State.AWAITING_CI and item.approved_sha == o.remote_head()
+    assert len(o.audit("auto_deliver")) == 1
+
+
+def test_autonomy_level_2_does_not_override_a_demotion(make_orch):
+    o = make_orch(autonomy_level=2)
+    trust.demote(o.store, "null_check", "rejected")
+    o.run_once()
+    assert o.item("d1").state == State.AWAITING_APPROVAL

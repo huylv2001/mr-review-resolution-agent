@@ -1,3 +1,5 @@
+import pytest
+
 from mr_agent import config
 from mr_agent.config import Config, ProjectConfig
 
@@ -320,3 +322,13 @@ def test_a_non_positive_token_limit_is_rejected(home, key, value):
 def test_a_non_positive_ui_verify_max_tokens_is_rejected():
     with pytest.raises(ValueError, match="max_tokens"):
         _enabled(max_tokens=0).validate()
+
+
+def test_autonomy_level_defaults_to_1_round_trips_and_rejects_other_values(home):
+    assert Config(gitlab_url="u").autonomy_level == 1
+    config.save(Config(gitlab_url="https://gl.example.com", autonomy_level=2))
+    assert config.load().autonomy_level == 2
+    for bad in ("0", "3", "true"):
+        (config.home() / "config.toml").write_text(f'gitlab_url = "https://gl.example.com"\nautonomy_level = {bad}\n')
+        with pytest.raises(ValueError, match="autonomy_level"):
+            config.load()

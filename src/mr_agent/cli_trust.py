@@ -6,7 +6,7 @@ import time
 
 import typer
 
-from mr_agent import trust
+from mr_agent import config, trust
 from mr_agent.cli_common import fail, known_secrets, locked, open_store, terminal_safe
 from mr_agent.delivery import redact
 from mr_agent.models import Category
@@ -19,12 +19,16 @@ def show_trust(ctx: typer.Context) -> None:
     if ctx.invoked_subcommand is not None:
         return
     store = open_store()
+    cfg = config.load()
+    floor = cfg.autonomy_level if cfg else 1
+    if floor > 1:
+        typer.echo(f"autonomy_level = {floor} in config.toml: a category with no stored level starts at L{floor}.\n")
     typer.echo(f"{'CATEGORY':<16} {'LEVEL':<5} {'STREAK':<6} {'MRS':<4} {'AUTO':<5} {'CI GREEN':<9} MISSING FOR NEXT LEVEL")
     any_auto = False
     for category in Category:
         e = trust.eligibility(store, category.value)
         ci = e.stats.get("ci_green_rate")
-        typer.echo(f"{category.value:<16} {'L' + str(trust.level(store, category.value)):<5} "
+        typer.echo(f"{category.value:<16} {'L' + str(trust.level(store, category.value, floor)):<5} "
                    f"{e.stats.get('streak', '-'):<6} {e.stats.get('mrs', '-'):<4} {e.stats.get('auto_delivered', '-'):<5} "
                    f"{'-' if ci is None else format(ci, '.0%'):<9} "
                    f"{'eligible: run `mr-agent trust promote ' + category.value + '`' if e.eligible else '; '.join(e.missing)}")

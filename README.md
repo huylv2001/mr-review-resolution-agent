@@ -453,6 +453,11 @@ reviewed it), but one that is reopened, reverted or rejected breaks it. `mr-agen
 - **L1 to L2:** 20 consecutive approved-unchanged items from at least 3 distinct MRs, no reopen/revert
   within 14 days, first-try green CI rate >= 95 % (not required for `answer_question`: a reply has no CI).
 - **L2 to L3:** 50 consecutive items, spanning at least 30 days, same other conditions.
+- **Starting at L2 (`autonomy_level = 2`):** every category with no stored level starts at L2 instead of L1, so
+  `mr-agent run` delivers it automatically without waiting for 20 approved items. Only a config edit turns this on,
+  it accepts 1 or 2 (L3 is still earned per category), and it changes nothing else: ceilings, guards, checks and the
+  policy above still apply (`other`, UI changes and `answer_question` still need you). A stored level always wins over
+  it, so a demotion (rejection, reopened thread, red CI, revert) puts that category back at L1 until you promote it.
 - `mr-agent trust` lists level, streak, MRs, CI rate and what is still missing for each category.
 - `mr-agent trust promote CATEGORY` refuses (exit code 1, with the reasons) unless eligible, then asks
   `y/N`. Nothing is ever promoted automatically.
@@ -581,6 +586,7 @@ review_model = ""                  # the read-only tester subagent that checks t
 retry_model = ""                   # implementation from the second attempt on (empty = `model`)
 ignore_authors = []                # usernames whose comments never become items
 skip_patterns = []                 # case-insensitive regexes: a matching comment never becomes an item
+autonomy_level = 1                 # 1 = every delivery waits for approval; 2 = start every category at trust L2 (see Trust ladder)
 skip_notices = false               # post a short reason on threads the agent does not act on (see Skip notices)
 auto_rebase = false                # rebase an MR GitLab says needs it, when none of its items holds work
 trusted_reviewers = []             # usernames trusted regardless of project access level

@@ -191,3 +191,14 @@ def test_skip_can_be_promoted_without_ci_data(store):
     fill(store, 20, cat="skip", ci=None)  # a skip is a reply: there is no CI to run
     e = trust.eligibility(store, "skip", now=T0 + DAY)
     assert e.eligible and e.missing == []
+
+
+def test_floor_is_the_level_of_a_category_with_no_stored_level(store):
+    assert trust.level(store, CAT, floor=2) == 2
+    assert trust.level(store, CAT, floor=1) == 1
+
+
+def test_a_demotion_sticks_under_the_floor(store):
+    assert trust.demote(store, CAT, "rejected", now=T0) == 1
+    assert trust.level(store, CAT, floor=2) == 1  # the stored level wins: the floor does not undo a demotion
+    assert trust.level(store, Category.null_check.value, floor=2) == 2  # other categories keep the floor

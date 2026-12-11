@@ -63,9 +63,11 @@ def _row(store: Store, category: str):
     return store.conn.execute("SELECT * FROM trust_levels WHERE category=?", (category,)).fetchone()
 
 
-def level(store: Store, category: str) -> int:
+def level(store: Store, category: str, floor: int = 1) -> int:
+    """The category's level. `floor` (config `autonomy_level`) is the level of a category that has no stored level yet;
+    once a category has one (a promotion, or a demotion after a rejection/reopen/red CI) the stored level wins."""
     r = _row(store, category)
-    return r["level"] if r else 1
+    return r["level"] if r else max(1, floor)
 
 
 def record(store: Store, item_id: int, category: str, approved_unchanged: bool, mr_key: str,

@@ -318,7 +318,7 @@ def _reply_secrets(ctx, draft: str) -> list[str]:
 
 def _decide(ctx, project, wt, item: WorkItem, report: ValidationReport) -> None:
     store, code = ctx.store, item.plan.kind == "code_change"
-    level = trust.level(store, str(policy.trust_category(item.plan)))
+    level = trust.level(store, str(policy.trust_category(item.plan)), ctx.cfg.autonomy_level)
     d = policy.decide(item.plan, report, _policy_cfg(ctx.cfg, project), level, item.attempts)
     item.report, item.decision = report, d
     reason = "; ".join(d.reasons)
