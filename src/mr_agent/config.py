@@ -107,6 +107,9 @@ class PolicyConfig:
         "**/.gitlab/**", "**/Makefile", "**/Dockerfile*", "**/conftest.py", "**/pyproject.toml",
         "**/settings.gradle*",
     ])
+    # A UI flag raised only by the model (the plan's ui_signal, with no changed file matching ui_globs) is auto-delivered
+    # at trust level 2+ when the diff is at most this many lines. 0 = never: every UI flag needs a visual check.
+    ui_signal_auto_lines: int = 0
     ui_globs: list[str] = field(default_factory=lambda: [
         "**/*View*.swift", "**/*Screen*.kt", "**/*Screen*.swift", "**/ui/**", "**/composeResources/**",
         "**/res/layout/**/*.xml", "**/*.storyboard", "**/*.xib",
@@ -158,6 +161,9 @@ class Config:
         return getattr(self, f"{role}_model") or self.model
 
     def validate(self) -> None:
+        n = self.policy.ui_signal_auto_lines
+        if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+            raise ValueError(f"policy.ui_signal_auto_lines must be 0 (off) or a positive number of lines (got {n!r})")
         if isinstance(self.autonomy_level, bool) or self.autonomy_level not in (1, 2):
             raise ValueError(f"autonomy_level must be 1 or 2 (got {self.autonomy_level!r}); level 3 is only earned per category")
         for pattern in self.skip_patterns:

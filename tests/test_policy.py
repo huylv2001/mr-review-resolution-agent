@@ -1,3 +1,5 @@
+import pytest
+
 from mr_agent.config import PolicyConfig
 from mr_agent.models import Category, Plan, ValidationReport
 from mr_agent.policy import decide
@@ -162,3 +164,39 @@ def test_code_change_with_the_skip_category_is_inconsistent():
 def test_trust_category_of_a_skip_is_skip():
     from mr_agent.policy import trust_category
     assert trust_category(skip_plan(category=Category.other)) == Category.skip
+
+
+# --- ui_signal_auto_lines: a UI flag raised only by the model (no ui_globs file) may be auto-delivered ---
+
+SIGNAL_CFG = PolicyConfig(ui_signal_auto_lines=20)
+
+
+def test_model_only_ui_signal_stays_gated_by_default():
+    d = decide(plan(ui=True), report(), CFG, 3, 0)
+    assert d.action == "require_approval" and d.ui_change is True
+
+
+def test_model_only_ui_signal_auto_delivers_at_level2_when_small():
+    d = decide(plan(ui=True), report(lines_changed=20), SIGNAL_CFG, 2, 0)
+    assert d.action == "auto_deliver" and d.ui_change is True
+
+
+@pytest.mark.parametrize("level,lines", [(1, 5), (2, 21)])
+def test_model_only_ui_signal_needs_level2_and_a_small_diff(level, lines):
+    d = decide(plan(ui=True), report(lines_changed=lines), SIGNAL_CFG, level, 0)
+    assert d.action == "require_approval"
+
+
+def test_ui_glob_file_is_always_gated_even_with_the_signal_setting():
+    d = decide(plan(ui=True), report(files_changed=["app/LoginView.swift"], lines_changed=1), SIGNAL_CFG, 3, 0)
+    assert d.action == "require_approval" and d.ui_change is True
+    d = decide(plan(), report(files_changed=["app/LoginView.swift"], lines_changed=1), SIGNAL_CFG, 3, 0)
+    assert d.action == "require_approval"
+
+
+def test_ui_signal_setting_does_not_lift_other_gates():
+    assert decide(plan(category=Category.other, ui=True), report(), SIGNAL_CFG, 3, 0).action == "require_approval"
+    assert decide(plan(ui=True), report(tests_ok=False), SIGNAL_CFG, 3, 0).action == "escalate"
+    assert decide(plan(ui=True), report(violations=["x"]), SIGNAL_CFG, 3, 0).action == "escalate"
+    assert decide(plan(kind="question", category=Category.answer_question, ui=True), report(), SIGNAL_CFG, 2, 0
+                  ).action == "require_approval"

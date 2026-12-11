@@ -41,7 +41,10 @@ def decide(plan: Plan, report: ValidationReport, cfg: PolicyConfig, level: int, 
             return out("retry", f"mechanical failure, attempt {attempts + 1} of {cfg.max_retries}")
         return out("escalate", "build/test failure")
 
-    if ui:
+    signal_only = (ui and plan.ui_signal and not any(matches_any(f, cfg.ui_globs) for f in report.files_changed))
+    signal_ok = (signal_only and cfg.ui_signal_auto_lines > 0 and level >= 2
+                 and report.lines_changed <= cfg.ui_signal_auto_lines)
+    if ui and not signal_ok:
         return out("require_approval", "UI change - needs visual check")
     if plan.category == Category.other:
         return out("require_approval", "category 'other' is never auto-delivered")
@@ -56,4 +59,7 @@ def decide(plan: Plan, report: ValidationReport, cfg: PolicyConfig, level: int, 
         return out("require_approval", f"trust level {level} for {plan.category.value}")
     if plan.kind == "question" and level < 3:
         return out("require_approval", "answer_question needs trust level 3")
+    if signal_ok:
+        return out("auto_deliver", f"trust level {level} for {plan.category.value}",
+                   f"UI flagged by the model only, {report.lines_changed} lines (ui_signal_auto_lines {cfg.ui_signal_auto_lines})")
     return out("auto_deliver", f"trust level {level} for {plan.category.value}")

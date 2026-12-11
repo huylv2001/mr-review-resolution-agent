@@ -332,3 +332,16 @@ def test_autonomy_level_defaults_to_1_round_trips_and_rejects_other_values(home)
         (config.home() / "config.toml").write_text(f'gitlab_url = "https://gl.example.com"\nautonomy_level = {bad}\n')
         with pytest.raises(ValueError, match="autonomy_level"):
             config.load()
+
+
+def test_ui_signal_auto_lines_defaults_off_round_trips_and_rejects_bad_values(home):
+    assert Config(gitlab_url="u").policy.ui_signal_auto_lines == 0
+    cfg = Config(gitlab_url="https://gl.example.com")
+    cfg.policy.ui_signal_auto_lines = 20
+    config.save(cfg)
+    assert config.load().policy.ui_signal_auto_lines == 20
+    for bad in ("-1", "true", '"20"'):
+        (config.home() / "config.toml").write_text(
+            f'gitlab_url = "https://gl.example.com"\n[policy]\nui_signal_auto_lines = {bad}\n')
+        with pytest.raises(ValueError, match="ui_signal_auto_lines"):
+            config.load()

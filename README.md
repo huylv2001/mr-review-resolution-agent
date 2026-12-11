@@ -463,7 +463,7 @@ reviewed it), but one that is reopened, reverted or rejected breaks it. `mr-agen
   `y/N`. Nothing is ever promoted automatically.
 - **Demotion is automatic and immediate** (one level, streak counter reset): a rejection, a reopened
   thread, red CI after push, or a reverted commit.
-- **Ceilings:** UI changes and the `other` category always need approval. A plan of kind `question` is
+- **Ceilings:** UI changes (see `ui_signal_auto_lines` for the one exception) and the `other` category always need approval. A plan of kind `question` is
   always judged under `answer_question`, whatever category the agent picked, and needs L3 to be delivered
   without approval. Plans whose kind and category contradict each other (a `code_change` filed under
   `answer_question`, or a `question` under a code category) escalate.
@@ -475,6 +475,13 @@ escalated. Escalation happens on: guard violations, reviewer verdict other than 
 `optional_suggestion`/`unclear`, a touched sensitive path, a diff larger than the limits, or failing
 build/test (after retries for flaky or lint-only failures). UI changes, category `other` and any level
 below L2 always require your approval.
+
+**The one UI exception (`ui_signal_auto_lines`, off by default).** A UI flag has two sources: a changed file matching
+`ui_globs`, and the model's own `ui_signal` on the plan. With `ui_signal_auto_lines = 20` under `[policy]`, an item
+flagged *only* by the model (no changed file matches `ui_globs`) is auto-delivered when its category is at L2 or
+higher, the diff is at most 20 lines, and every other rule passes (checks, reviewer, guards, `other` still gated). A
+file that matches `ui_globs` always needs your visual check. `0` (default) keeps every UI flag gated; it can also be
+set per project in `policy_overrides`.
 
 **Checks that did not run are never reported as passing.** If a project has no `lint_cmd`, `build_cmd` or `test_cmd`,
 `mr-agent show` prints `Checks: NOT RUN` (and `tests not run` when only some are configured) instead of "build ok", and
@@ -596,6 +603,7 @@ max_lines = 200
 max_files = 10
 max_retries = 2
 require_checks = true              # never auto-deliver a code change when no lint/build/test command is configured
+ui_signal_auto_lines = 0           # >0: a UI flag raised only by the model (no ui_globs file) auto-delivers at L2+ up to this many lines
 # sensitive_globs: always escalate. Default:
 #   **/migrations/**, **/auth/**, **/.gitlab-ci.yml, **/package.json, **/*.gradle*, **/Podfile*, **/Package.swift
 # ui_globs: flag as UI change. Default: **/*View*.swift, **/*Screen*.kt, **/*Screen*.swift, **/ui/**,
