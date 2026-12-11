@@ -781,3 +781,27 @@ def test_replying_instead_of_an_unpushed_diff_is_still_a_rejection(env):
     item = delivery.approve(env.store, env.item, None, env.wt, reply_only=True)
     row = env.store.conn.execute("SELECT approved_unchanged FROM trust_evidence WHERE item_id=?", (item.id,)).fetchone()
     assert row[0] == 0 and any(e["reason"] == "diff_rejected" for e in env.kinds("trust_demote"))
+
+
+def test_token_limit_pause_lifts_on_a_new_day(env):
+    from mr_agent.delivery import lift_expired_limit_pause
+    env.store.add_usage(5_000_000, day="2000-01-01")           # yesterday's spend: not today's
+    env.store.set_flag("paused", "limit:tokens_per_day")
+    assert lift_expired_limit_pause(env.store, env.cfg) is True
+    assert env.store.get_flag("paused") == ""
+    assert [e for e in env.store.audit_log() if e["kind"] == "resume"][-1]["auto"] is True
+
+
+def test_limit_pause_stays_while_limit_is_still_reached(env):
+    from mr_agent.delivery import lift_expired_limit_pause
+    env.store.add_usage(5_000_000)
+    env.store.set_flag("paused", "limit:tokens_per_day")
+    assert lift_expired_limit_pause(env.store, env.cfg) is False
+    assert env.store.get_flag("paused") == "limit:tokens_per_day"
+
+
+def test_user_pause_is_never_lifted_automatically(env):
+    from mr_agent.delivery import lift_expired_limit_pause
+    env.store.set_flag("paused", "user")
+    assert lift_expired_limit_pause(env.store, env.cfg) is False
+    assert env.store.get_flag("paused") == "user"

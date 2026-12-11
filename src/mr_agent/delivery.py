@@ -134,19 +134,36 @@ def _escalate(store: Store, item: WorkItem, reasons: list[str]) -> WorkItem:
     return store.transition(item, State.ESCALATED, "; ".join(reasons))
 
 
-def _pause_if_over(store: Store, cfg: Config, *names: str) -> bool:
-    """Set paused=limit:<name> for the first exceeded limit among `names`; True if paused."""
+def _limit_checks(store: Store, cfg: Config) -> dict[str, Callable[[], bool]]:
     lim = cfg.limits
-    over = {
+    return {
         "tokens_per_day": lambda: store.tokens_today() >= lim.tokens_per_day,
         "push_per_hour": lambda: store.count_events("push", 3600) >= lim.push_per_hour,
         "reply_per_day": lambda: store.count_events("reply", 86400) >= lim.reply_per_day,
     }
+
+
+def _pause_if_over(store: Store, cfg: Config, *names: str) -> bool:
+    """Set paused=limit:<name> for the first exceeded limit among `names`; True if paused."""
+    over = _limit_checks(store, cfg)
     for name in names:
         if over[name]():
             store.set_flag("paused", f"limit:{name}")
             return True
     return False
+
+
+def lift_expired_limit_pause(store: Store, cfg: Config) -> bool:
+    """A pause set by a usage limit ends by itself once that limit is no longer reached (a new day, an hour later).
+    A pause set by the user (`pause`) is never lifted here. True if a pause was lifted."""
+    flag = store.get_flag("paused") or ""
+    name = flag.removeprefix("limit:") if flag.startswith("limit:") else ""
+    check = _limit_checks(store, cfg).get(name)
+    if check is None or check():
+        return False
+    store.set_flag("paused", "")
+    store.audit("resume", {"was": flag, "auto": True})
+    return True
 
 
 def _mr_guard(gl: GitLabClient, cfg: Config, item: WorkItem, mr: MergeRequest, me_id: int) -> list[str]:

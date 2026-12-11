@@ -12,7 +12,7 @@ import httpx
 
 from mr_agent import clean as cleaning, config, trust
 from mr_agent.collector import collect
-from mr_agent.delivery import redact
+from mr_agent.delivery import lift_expired_limit_pause, redact
 from mr_agent.gitlab.base import AuthError
 from mr_agent.lock import LockTimeout
 from mr_agent.models import WorkItem
@@ -87,6 +87,8 @@ def announce_cleanup(ctx: Context, min_interval: int = 1800) -> None:
 
 async def run_pass(ctx: Context) -> None:
     """One round. Collect finishes for all MRs before any delivery (collector assumes DONE => resolved)."""
+    if lift_expired_limit_pause(ctx.store, ctx.cfg):
+        ctx.notify("mr-agent resumed: the usage limit that paused it no longer applies")
     me = ctx.gl.current_user()
     collect(ctx.gl, ctx.store, ctx.cfg, me, on_reopened=lambda item: _on_reopened(ctx, item))
     open_mrs = ctx.gl.list_open_mrs(owner_id(ctx.gl, ctx.cfg, me) if ctx.cfg.only_own_mrs else None,
